@@ -6,7 +6,8 @@ Zasady: `WORKFLOW.md`, czytane w całości na początku każdego checku. Tu jest
   werdyktów ani akceptacji ryzyka.
 - Praca na gałęzi i PR. Commit wymienia pliki po nazwie.
 - Testy działają na lokalnej instancji `KOPIETEST`. `Usun-Bazy` w `testy/pomoc.ps1` kasuje wszystkie bazy użytkownika na tej
-  instancji, więc przed testem trzeba sprawdzić, czy nie ma tam baz do zachowania, i je odłączyć.
+  instancji. Gdy są tam bazy do zachowania albo tożsamość labu nie jest pewna, test się przerywa. Tych baz nie wolno
+  odłączać ani zmieniać bez osobnej decyzji Ownera.
 - Podział pracy (WORKFLOW, punkt 8):
 
 | Praca | Model |
