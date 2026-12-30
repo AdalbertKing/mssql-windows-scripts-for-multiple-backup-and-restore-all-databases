@@ -36,6 +36,9 @@ try {
     Start-Sleep -Milliseconds 300
     $script:Wyjscie = Get-Content $wy -Raw; if (Test-Path "$wy.kod") { [int](Get-Content "$wy.kod" -Raw) } else { -1 }
   }
+  # Odczyt i zapis jak z programu. Polecenie type przegląda też folder, więc pokazałoby odmowę mimo dostępu do samego pliku
+  function Zwykly-Czyta([string]$p) { Zwykly "powershell.exe -NoProfile -Command [IO.File]::ReadAllText('$p')" }
+  function Zwykly-Pisze([string]$p) { Zwykly "powershell.exe -NoProfile -Command [IO.File]::AppendAllText('$p','x')" }
   # Folder prób otwarty dla wszystkich: domyślnie odmowa, z Zabezpiecz prawa zawężone
   $szeroki = "$T\proba\szeroki_$tag"; [void][IO.Directory]::CreateDirectory($szeroki); & icacls.exe $szeroki /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
   [IO.File]::WriteAllText("$szeroki\jest.txt", 'x'); $ps = "$ustF\$nazwa.psd1"
@@ -46,7 +49,7 @@ try {
   # Folder zamknięty, ale plik w środku ma prawo nadane osobno: zwykły użytkownik otwiera go po pełnej ścieżce
   $ukryty = "$T\proba\ukryty_$tag"; $plik = "$ukryty\pod\jest.txt"; [void][IO.Directory]::CreateDirectory("$ukryty\pod"); [IO.File]::WriteAllText($plik, 'tajne')
   & icacls.exe $ukryty /setowner '*S-1-5-32-544' /T | Out-Null; & icacls.exe $ukryty /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null; & icacls.exe $plik /grant '*S-1-5-32-545:(M)' | Out-Null
-  $k1 = Zwykly "dir `"$ukryty\pod`""; $k2 = Zwykly "type `"$plik`""
+  $k1 = Zwykly "dir `"$ukryty\pod`""; $k2 = Zwykly-Czyta $plik
   Sprawdz "punkt wyjścia: folder zamknięty (kod $k1), plik w środku otwarty (kod $k2)" ($k1 -ne 0 -and $k2 -eq 0) $script:Wyjscie
   Folder-Prob $ukryty
   $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa 2>&1 }
@@ -59,8 +62,8 @@ try {
   $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "function icacls.exe { `$global:LASTEXITCODE = 5 }; & '$Repo\instaluj.ps1' -Konfiguracja $nazwa -PrawaFolderow Zabezpiecz" 2>&1 }
   Sprawdz 'błąd icacls: instalacja przerwana, bez zadania' ($LASTEXITCODE -ne 0 -and $w -match 'icacls: 5' -and (& $bezZadania)) $w
   $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa -PrawaFolderow Zabezpiecz -BezZadania 2>&1 }; $kod = $LASTEXITCODE
-  $k1 = Zwykly "type `"$plik`""; $k2 = Zwykly "echo x>> `"$plik`""
-  Sprawdz "Zabezpiecz: pliku w środku zwykły użytkownik nie przeczyta (kod $k1) i nie zmieni (kod $k2)" ($kod -eq 0 -and $k1 -ne 0 -and [IO.File]::ReadAllText($plik) -eq 'tajne') "$w $($script:Wyjscie)"
+  $k1 = Zwykly-Czyta $plik; $k2 = Zwykly-Pisze $plik
+  Sprawdz "Zabezpiecz: pliku w środku zwykły użytkownik nie przeczyta (kod $k1) i nie zmieni (kod $k2)" ($kod -eq 0 -and $k1 -gt 0 -and $k2 -gt 0 -and [IO.File]::ReadAllText($plik) -eq 'tajne') "$w $($script:Wyjscie)"
   Folder-Prob $szeroki
   $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa 2>&1 }
   Sprawdz 'folder dostępny dla wszystkich: odmowa, bez zadania' ($LASTEXITCODE -ne 0 -and $w -match 'PrawaFolderow' -and (& $bezZadania)) $w
@@ -98,6 +101,7 @@ try {
   Sprawdz 'master i msdb: kopia bez skryptu, który by je zepsuł' (@(Get-ChildItem "$f\KOPIETEST\master", "$f\KOPIETEST\msdb" -Recurse -Filter *.sql).Count -eq 0 -and @(Get-ChildItem "$f\KOPIETEST\master" -Recurse -Filter pelna.bak).Count -ge 1)
   Sprawdz "SYSTEM: różnicowe, kod $k" ($k -eq 0 -and @($s.Bazy | Where-Object Rodzaj -eq 'roznicowa').Count -eq 2) ($s | ConvertTo-Json -Depth 5)
   Sprawdz 'odtworzenie kopii zrobionej przez SYSTEM' ((Uruchom-Sql "$((Komplety $f 'po nadaniu')[-1].Folder)\restore-proba.sql") -eq 0 -and (Odcisk 'po nadaniu_PROBA') -eq $wzor) $script:Wyjscie
+  [void](Sql 'DROP DATABASE [po nadaniu_PROBA]')   # zostawiona próba daje ostrzeżenie i kod 1 (sprawdza to test-glowny)
 
   $ur = "`"$cel\uruchom-kopie.bat`" $nazwa"
   $k = Zwykly "call $ur"
@@ -110,7 +114,7 @@ try {
   Sprawdz 'pokazuje szczegóły własnego biegu' ($script:Wyjscie -match "Konfiguracja: $nazwa") $script:Wyjscie
   $k = Zwykly "schtasks /change /tn `"\mssql-kopie\kopia $nazwa`" /tr calc.exe < nul"
   Sprawdz "treści zadania nie zmieni, kod $k" ($k -gt 0 -and (Get-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName "kopia $nazwa").Actions[0].Execute -match 'cmd\.exe$') $script:Wyjscie
-  $k = Zwykly "type `"$f\KOPIETEST\STAN.json`""; Sprawdz "folderu kopii nie przeczyta, kod $k" ($k -gt 0) $script:Wyjscie
+  $k = Zwykly-Czyta "$f\KOPIETEST\STAN.json"; Sprawdz "folderu kopii nie przeczyta, kod $k" ($k -gt 0) $script:Wyjscie
   $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa 2>&1 }; $k = Zwykly "call $ur"
   Sprawdz "ponowna instalacja bez parametru zachowuje prawo, kod $k" ($k -eq 0) $script:Wyjscie
   $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '$Repo\instaluj.ps1' -Konfiguracja $nazwa -Uruchamiajacy ''" 2>&1 }; $k = Zwykly "call $ur"
