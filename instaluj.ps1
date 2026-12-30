@@ -27,13 +27,14 @@ if ($Uruchamiajacy) {
 $zaufani = @('S-1-5-32-544', 'S-1-5-18', 'S-1-3-0', 'S-1-3-4', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
 $grupa = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
 $zaufani += @(([ADSI]"WinNT://$env:COMPUTERNAME/$grupa,group").Invoke('Members') | ForEach-Object { (New-Object Security.Principal.SecurityIdentifier ([byte[]]$_.GetType().InvokeMember('objectSid', 'GetProperty', $null, $_, $null)), 0).Value })
-# Kto poza administratorami, SYSTEM i usługami SQL ma tu dostęp. W środku folderu liczą się tylko prawa nadane osobno.
-function Get-ObcyDostep([string]$Sciezka, [bool]$Dziedziczone) {
+# Kto poza administratorami, SYSTEM i usługami SQL ma tu dostęp. W środku folderu liczą się tylko prawa nadane osobno,
+# ale właściciel zawsze: nie dziedziczy się po folderze, a może sam przywrócić sobie dostęp.
+function Get-ObcyDostep([string]$Sciezka, [bool]$Dziedziczone, [string]$KontoSql) {
   $z = if ([IO.Directory]::Exists($Sciezka)) { [IO.Directory]::GetAccessControl($Sciezka) } else { [IO.File]::GetAccessControl($Sciezka) }
   $sid = [Security.Principal.SecurityIdentifier]
   $kto = @($z.GetAccessRules($true, $Dziedziczone, $sid) | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { $_.IdentityReference.Value })
-  if ($Dziedziczone) { $kto += $z.GetOwner($sid).Value }   # właściciel może sam przywrócić sobie dostęp
-  $kto | Where-Object { $_ -notin $zaufani -and $_ -notmatch '^S-1-5-80-' }
+  $wl = $z.GetOwner($sid); if (-not $wl) { throw "Nie da się ustalić właściciela: $Sciezka" }
+  $kto + $wl.Value | Where-Object { $_ -notin $zaufani -and $_ -ne $KontoSql -and $_ -notmatch '^S-1-5-80-' }
 }
 # Wszystko w folderze. Podfolder będący dowiązaniem prowadzi do cudzych plików, więc zatrzymuje instalację.
 function Get-Zawartosc([string]$Folder) {
@@ -44,16 +45,16 @@ function Get-Zawartosc([string]$Folder) {
   [IO.Directory]::GetFiles($Folder)
 }
 function Icacls([string[]]$a) { & icacls.exe @a | Out-Null; if ($LASTEXITCODE) { throw "icacls: $LASTEXITCODE ($($a[0])). Prawa nie są ustawione, instalacja przerwana" } }
-function Set-Prawa([string]$Folder, [string[]]$Dodatkowe, [string]$Tryb = $PrawaFolderow) {
+function Set-Prawa([string]$Folder, [string[]]$Dodatkowe, [string]$Tryb = $PrawaFolderow, [string]$KontoSql) {
   $nowy = -not (Test-Path -LiteralPath $Folder)
   if (-not $nowy -and ((Get-Item -LiteralPath $Folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "$Folder jest dowiązaniem" }
   [void][IO.Directory]::CreateDirectory($Folder)
   # Nowy folder: tylko administratorzy, SYSTEM i wskazane konta. Istniejący: zależnie od trybu.
   if (-not $nowy -and $Tryb -eq 'Sprawdz') {
-    $kto = @(@(Get-ObcyDostep $Folder $true) + @(Get-Zawartosc $Folder | ForEach-Object { Get-ObcyDostep $_ $false }) | Sort-Object -Unique)
+    $kto = @(@(Get-ObcyDostep $Folder $true $KontoSql) + @(Get-Zawartosc $Folder | ForEach-Object { Get-ObcyDostep $_ $false $KontoSql }) | Sort-Object -Unique)
     if ($kto.Count) {
       $kto = @($kto | ForEach-Object { try { (New-Object Security.Principal.SecurityIdentifier $_).Translate([Security.Principal.NTAccount]).Value } catch { $_ } })
-      throw "Do folderu $Folder albo plików w nim mają dostęp inne konta ($($kto -join ', ')), a będą tam dane z baz. Uruchom z -PrawaFolderow Zabezpiecz (ograniczy dostęp także do tego, co już tam leży) albo Zostaw."
+      throw "Folder $Folder albo coś w nim jest dostępne dla innych kont lub do nich należy ($($kto -join ', ')), a będą tam dane z baz. Uruchom z -PrawaFolderow Zabezpiecz (ograniczy dostęp także do tego, co już tam leży) albo Zostaw."
     }
   }
   if (-not $nowy -and $Tryb -eq 'Zabezpiecz') {
@@ -64,11 +65,14 @@ function Set-Prawa([string]$Folder, [string[]]$Dodatkowe, [string]$Tryb = $Prawa
   }
   $a = @($Folder); if ($nowy) { $a += '/inheritance:r' }
   Icacls ($a + @('/grant', "${admin}:(OI)(CI)F", "${system}:(OI)(CI)F") + $Dodatkowe)
-  if (-not $nowy -and $Tryb -eq 'Zabezpiecz' -and @(Get-Zawartosc $Folder).Count) {
+  if (-not $nowy -and $Tryb -eq 'Zabezpiecz') {
     # Prawa nadane osobno plikom w środku działają mimo zamkniętego folderu, więc wszystko wraca do dziedziczenia
-    Icacls "$Folder\*", '/setowner', $admin, '/T', '/L', '/Q'
-    Icacls "$Folder\*", '/reset', '/T', '/L', '/Q'
-    foreach ($x in Get-Zawartosc $Folder) { if (@(Get-ObcyDostep $x $false).Count) { throw "Nie udało się ograniczyć praw: $x" } }
+    if (@(Get-Zawartosc $Folder).Count) {
+      Icacls "$Folder\*", '/setowner', $admin, '/T', '/L', '/Q'
+      Icacls "$Folder\*", '/reset', '/T', '/L', '/Q'
+    }
+    if (@(Get-ObcyDostep $Folder $true $KontoSql).Count) { throw "Nie udało się ograniczyć praw: $Folder" }
+    foreach ($x in Get-Zawartosc $Folder) { if (@(Get-ObcyDostep $x $false $KontoSql).Count) { throw "Nie udało się ograniczyć praw: $x" } }
   }
 }
 
@@ -85,7 +89,11 @@ $ust = Read-Konfiguracja $Konfiguracja
 $inst = Get-NazwaInstancji $ust.Instancja
 $usl = if ($inst -eq 'MSSQLSERVER') { 'MSSQLSERVER' } else { "MSSQL`$$inst" }
 if (-not (Get-Service $usl -ErrorAction SilentlyContinue)) { throw "Nie ma usługi $usl" }
-foreach ($f in $ust.FolderKopii, $ust.FolderProby) { if ($f) { Set-Prawa $f @("NT SERVICE\${usl}:(OI)(CI)M") } }
+# Pliki kopii należą do konta, na którym działa usługa SQL. Jest zaufane tylko w folderach kopii i prób; nieustalone nie jest wcale.
+$kto = [string](Get-CimInstance Win32_Service -Filter "Name='$usl'").StartName; if ($kto.StartsWith('.\')) { $kto = $env:COMPUTERNAME + $kto.Substring(1) }
+$sidSql = if ($kto -match '^NT AUTHORITY\\(NETWORK|LOCAL) ?SERVICE$') { if ($Matches[1] -eq 'LOCAL') { 'S-1-5-19' } else { 'S-1-5-20' } }
+  else { try { (New-Object Security.Principal.NTAccount $kto).Translate([Security.Principal.SecurityIdentifier]).Value } catch { '' } }
+foreach ($f in $ust.FolderKopii, $ust.FolderProby) { if ($f) { Set-Prawa $f @("NT SERVICE\${usl}:(OI)(CI)M") $PrawaFolderow $sidSql } }
 if (-not $ust.Dziennik.StartsWith("$ustF\", [StringComparison]::OrdinalIgnoreCase)) { Set-Prawa $ust.Dziennik @() } else { [void][IO.Directory]::CreateDirectory($ust.Dziennik) }
 
 if (-not [Diagnostics.EventLog]::SourceExists('mssql-kopie')) { New-EventLog -LogName Application -Source 'mssql-kopie' }

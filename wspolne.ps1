@@ -250,17 +250,25 @@ function Get-Roznicowa($Komplet, [DateTime]$Do = [DateTime]::MaxValue) {
   $Komplet.Kopie | Where-Object { $_.Rodzaj -eq 'roznicowa' -and [string]::CompareOrdinal($_.Start, $g) -le 0 } | Sort-Object Nr, Start | Select-Object -Last 1
 }
 
-# Kasuje tylko pliki, które zna. Gdy w folderze leży coś obcego, folder zostaje.
+# Własne pliki pomocnicze: skrypty i tymczasowe. Gotowa kopia .bak jest nasza tylko wtedy, gdy wymienia ją opis kompletu.
+function Test-Pomocniczy([string]$Plik) { [IO.Path]::GetFileName($Plik) -match '^((pelna|roznicowa_[\d_-]+)\.bak\.tmp|restore(-proba)?\.sql(\.nowy)?)$' }
+# Kopie, których nie ma w opisie, np. po biegu przerwanym tuż przed zapisem opisu. Każda może być jedynym takim punktem.
+function Get-NieznaneKopie($Komplet) {
+  $znane = @($Komplet.Kopie | ForEach-Object { $_.Plik })
+  [IO.Directory]::GetFiles($Komplet.Folder) | Where-Object { $_ -match '\.bak$' -and [IO.Path]::GetFileName($_) -notin $znane }
+}
+
+# Kasuje tylko kopie z opisu i własne pliki pomocnicze, tak samo w pierwszym przebiegu i po wznowieniu.
+# Nieznana kopia zostaje razem z opisem, żeby każdy bieg o niej przypominał. Gdy leży coś innego obcego, zostaje sam folder.
 function Remove-Komplet($Komplet) {
-  $d = $Komplet.Folder; $gotowy = $Komplet.Stan -eq 'gotowy'; $znane = @($Komplet.Kopie | ForEach-Object { $_.Plik })
+  $d = $Komplet.Folder; $znane = @($Komplet.Kopie | ForEach-Object { $_.Plik })
   if (-not [IO.File]::Exists((Join-Path $d 'komplet.json'))) { throw "To nie jest komplet kopii: $d" }
   # Przerwane kasowanie dokończy następny bieg
   $Komplet.Stan = 'usuwany'; Save-Komplet $Komplet
   foreach ($f in [IO.Directory]::GetFiles($d)) {
-    # Kopia, której nie ma w opisie (bieg przerwany tuż po zapisie), może być jedynym takim punktem: zostaje
-    if ($gotowy -and $f.EndsWith('.bak') -and [IO.Path]::GetFileName($f) -notin $znane) { continue }
-    if ([IO.Path]::GetFileName($f) -match '^(pelna\.bak|roznicowa_[\d_-]+\.bak|restore\.sql|restore-proba\.sql)(\.tmp|\.nowy)?$') { [IO.File]::Delete($f) }
+    if ([IO.Path]::GetFileName($f) -in $znane -or (Test-Pomocniczy $f)) { [IO.File]::Delete($f) }
   }
+  if (@(Get-NieznaneKopie $Komplet).Count) { return }
   $obce = @([IO.Directory]::GetFileSystemEntries($d) | Where-Object { [IO.Path]::GetFileName($_) -notin 'komplet.json','komplet.json.nowy' })
   [IO.File]::Delete((Join-Path $d 'komplet.json.nowy'))
   [IO.File]::Delete((Join-Path $d 'komplet.json'))

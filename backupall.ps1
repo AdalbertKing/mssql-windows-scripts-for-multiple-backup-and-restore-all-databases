@@ -148,7 +148,7 @@ function Backup-Baza($Polaczenie, $Ust, $Baza, [string]$FolderBazy) {
   foreach ($z in $wszystkie) { if ($z.Brakuje.Count) { Add-Ostrzezenie "$($Baza.Nazwa): zniknęły albo zmieniły rozmiar pliki kopii w $($z.Folder): $($z.Brakuje -join ', ')" } }
   foreach ($z in @($wszystkie | Where-Object { $_.Stan -eq 'gotowy' -and -not $_.Dobry })) { Add-Ostrzezenie "$($Baza.Nazwa): komplet bez dobrej pełnej kopii, sprawdź: $($z.Folder)" }
   $ost = if ($dobre.Count) { $dobre[-1] } else { $null }
-  if ($ost) { foreach ($t in [IO.Directory]::GetFiles($ost.Folder, '*.tmp')) { [IO.File]::Delete($t) } }
+  if ($ost) { foreach ($t in [IO.Directory]::GetFiles($ost.Folder, '*.tmp')) { if (Test-Pomocniczy $t) { [IO.File]::Delete($t) } } }
 
   $podstawy = @(Invoke-Sql $Polaczenie 'SELECT CONVERT(nvarchar(36), differential_base_guid) AS g FROM sys.master_files WHERE database_id = @id AND type = 0' @{ id = $Baza.Id } | ForEach-Object { if ($_.g -is [DBNull]) { '' } else { [string]$_.g } })
   $powod = Get-PowodPelnej $Ust $Baza $ost $podstawy (Get-Date)
@@ -278,7 +278,11 @@ try {
   # Komplety baz, których nie ma już na serwerze, oraz skrypty zbiorcze
   $poz = @(); $bez = @(); $brak = @()
   foreach ($d in [IO.Directory]::GetDirectories($folder)) {
-    foreach ($g in @(Get-Komplety $d | Where-Object Dobry | Group-Object Baza -CaseSensitive)) {
+    $kd = @(Get-Komplety $d)
+    foreach ($x in @($kd | Where-Object Stan -ne 'gotowy')) {
+      foreach ($p in @(Get-NieznaneKopie $x)) { Add-Ostrzezenie "$($x.Baza): kopia, której nie ma w opisie kompletu, nie jest kasowana. Sprawdź ją i usuń albo przenieś cały folder: $p" }
+    }
+    foreach ($g in @($kd | Where-Object Dobry | Group-Object Baza -CaseSensitive)) {
       if (-not $mapa.ContainsKey($g.Name)) { $brak += Get-Pozycja @($g.Group | Sort-Object { Get-Kolejnosc $_ })[-1] $g.Name; foreach ($r in @($g.Group | Group-Object Rodowod)) { Add-DoArchiwum $ust $r.Group 'nie ma jej już na serwerze' } }
     }
   }
