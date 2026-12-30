@@ -1,0 +1,329 @@
+﻿# Funkcje wspólne: konfiguracja, SQL, pliki kopii, komplety, generowanie skryptów odtworzenia.
+# Wczytywane przez backupall.ps1, gensql.ps1, archiwum.ps1 i import-mdf.ps1. Samo niczego nie uruchamia.
+Set-StrictMode -Version 2
+$ErrorActionPreference = 'Stop'
+
+$script:FolderUstawien = Join-Path $env:ProgramData 'mssql-kopie'
+$script:Utf8 = New-Object Text.UTF8Encoding($true)
+
+# ---------- konfiguracja ----------
+
+function Read-Konfiguracja([string]$Nazwa) {
+  $plik = if ($Nazwa -match '\.psd1$') { $Nazwa } else { Join-Path $script:FolderUstawien "$Nazwa.psd1" }
+  if (-not (Test-Path -LiteralPath $plik)) { throw "Brak pliku konfiguracji: $plik" }
+  $k = @{
+    Instancja = ''; FolderKopii = ''; FolderProby = ''; Archiwum = ''; ArchiwumDrugie = ''
+    Tryb = 'pelne-i-roznicowe'; PelnaDzien = 'Sunday'; PelnaMaxDni = 7; Komplety = 2; Roznicowe = 0
+    Pomin = @(); BazySystemowe = $true; Dziennik = (Join-Path $script:FolderUstawien 'dziennik'); DziennikDni = 90
+  }
+  $z = Import-PowerShellDataFile -LiteralPath $plik
+  foreach ($n in $z.Keys) {
+    if (-not $k.ContainsKey($n)) { throw "Nieznane ustawienie '$n' w $plik" }
+    $k[$n] = $z[$n]
+  }
+  if (-not $k.Instancja -or -not $k.FolderKopii) { throw "Instancja i FolderKopii są wymagane ($plik)" }
+  if ($k.Tryb -notin 'pelne-i-roznicowe','tylko-pelne') { throw "Tryb: 'pelne-i-roznicowe' albo 'tylko-pelne', jest '$($k.Tryb)'" }
+  if ($k.PelnaDzien -notin [Enum]::GetNames([DayOfWeek])) { throw "PelnaDzien: angielska nazwa dnia, jest '$($k.PelnaDzien)'" }
+  if ([int]$k.Komplety -lt 1) { throw 'Komplety: co najmniej 1' }
+  if ([int]$k.PelnaMaxDni -lt 1) { throw 'PelnaMaxDni: co najmniej 1' }
+  if ([int]$k.Roznicowe -lt 0) { throw 'Roznicowe: 0 albo więcej' }
+  foreach ($n in 'FolderKopii','FolderProby','Archiwum','ArchiwumDrugie') {
+    if ($k[$n]) {
+      if (-not [IO.Path]::IsPathRooted($k[$n])) { throw "${n}: wymagana pełna ścieżka" }
+      $k[$n] = $k[$n].TrimEnd('\')
+    }
+  }
+  $k.Pomin = @($k.Pomin)
+  $k
+}
+
+# .\INSERTGT -> INSERTGT; instancja domyślna -> MSSQLSERVER
+function Get-NazwaInstancji([string]$Instancja) {
+  $c = $Instancja.Split('\')
+  if ($c.Count -gt 1) { $c[1].ToUpperInvariant() } else { 'MSSQLSERVER' }
+}
+
+# ---------- SQL ----------
+
+# Zadanie SYSTEM z Harmonogramu bywa sysadmin przez grupę NT SERVICE\Winmgmt, której SQL nadaje tę rolę przy instalacji.
+# Sesja kopii zrzeka się tego i działa tylko z prawami loginu SYSTEM (uprawnienia.sql).
+function Limit-Sesja($Polaczenie) {
+  $p = $Polaczenie.CreateCommand()
+  $p.CommandText = "IF IS_SRVROLEMEMBER('sysadmin') = 1 BEGIN DECLARE @l sysname = SUSER_SNAME(); EXECUTE AS LOGIN = @l; END"
+  try { [void]$p.ExecuteNonQuery() } finally { $p.Dispose() }
+}
+$script:Ogranicz = $false
+
+function Connect-Sql([string]$Instancja) {
+  $b = New-Object Data.SqlClient.SqlConnectionStringBuilder
+  $b['Data Source'] = $Instancja; $b['Integrated Security'] = $true; $b['Initial Catalog'] = 'master'
+  $b['Application Name'] = 'mssql-kopie'; $b['Connect Timeout'] = 30; $b['Pooling'] = $false
+  $c = New-Object Data.SqlClient.SqlConnection $b.ConnectionString
+  $c.Open()
+  $c
+}
+
+# Zwraca wiersze pierwszego wyniku. Nazwy i ścieżki zawsze jako parametry, nigdy wklejane w tekst.
+function Invoke-Sql($Polaczenie, [string]$Sql, [hashtable]$Parametry = @{}) {
+  if ($Polaczenie.State -ne 'Open') { $Polaczenie.Open(); if ($script:Ogranicz) { Limit-Sesja $Polaczenie } }
+  $p = $Polaczenie.CreateCommand()
+  $p.CommandText = $Sql; $p.CommandTimeout = 0
+  foreach ($n in $Parametry.Keys) {
+    $w = $Parametry[$n]
+    if ($w -is [string]) { $x = $p.Parameters.Add("@$n", [Data.SqlDbType]::NVarChar, 4000); $x.Value = $w }
+    else { [void]$p.Parameters.AddWithValue("@$n", $w) }
+  }
+  $ds = New-Object Data.DataSet
+  $a = New-Object Data.SqlClient.SqlDataAdapter $p
+  try { [void]$a.Fill($ds) } finally { $a.Dispose(); $p.Dispose() }
+  if ($ds.Tables.Count) { foreach ($r in $ds.Tables[0].Rows) { $r } }
+}
+
+function Get-BladSql($Blad) {
+  $e = $Blad.Exception
+  while ($e -and $e -isnot [Data.SqlClient.SqlException]) { $e = $e.InnerException }
+  if ($e) { (@($e.Errors | Where-Object { $_.Class -gt 10 } | ForEach-Object { "[$($_.Number)] $($_.Message)" }) -join ' | ') }
+  else { $Blad.Exception.Message }
+}
+
+function Format-Nazwa([string]$n) { '[' + $n.Replace(']', ']]') + ']' }
+function Format-Tekst([string]$t) { "N'" + $t.Replace("'", "''") + "'" }
+
+# ---------- nazwy folderów ----------
+
+function Get-Skrot([string]$t) {
+  $h = [Security.Cryptography.SHA256]::Create()
+  try { ([BitConverter]::ToString($h.ComputeHash([Text.Encoding]::Unicode.GetBytes($t))) -replace '-').Substring(0, 8).ToLowerInvariant() } finally { $h.Dispose() }
+}
+
+# Nazwa bazy -> nazwa folderu dozwolona w Windows. Odwracać nie trzeba: prawdziwa nazwa jest w komplet.json.
+function Get-NazwaFolderu([string]$Baza) {
+  $s = New-Object Text.StringBuilder
+  foreach ($z in $Baza.ToCharArray()) {
+    if ([int]$z -lt 32 -or '%\/:*?"<>|'.IndexOf($z) -ge 0) { [void]$s.AppendFormat('%{0:X2}', [int]$z) } else { [void]$s.Append($z) }
+  }
+  $n = $s.ToString()
+  if ($n -match '[. ]$') { $n = $n.Substring(0, $n.Length - 1) + ('%{0:X2}' -f [int]$n[$n.Length - 1]) }
+  if ($n -match '^ ') { $n = '%20' + $n.Substring(1) }
+  if ($n -match '^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)' -or $n -in 'restoreall.sql','setrecovery.sql','STAN.json','spis.csv','.blokada') {
+    $n = ('%{0:X2}' -f [int]$n[0]) + $n.Substring(1)
+  }
+  if ($n.Length -gt 80) { $n = $n.Substring(0, 70).TrimEnd(' ', '.') + '~' + (Get-Skrot $Baza) }
+  $n
+}
+
+# Mapa nazwa -> folder dla całej listy; na serwerze rozróżniającym wielkość liter dwie bazy mogłyby trafić w jeden folder.
+function Get-MapaFolderow([string[]]$Bazy) {
+  $m = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
+  foreach ($g in ($Bazy | Group-Object { (Get-NazwaFolderu $_).ToUpperInvariant() })) {
+    foreach ($b in $g.Group) { $m[$b] = (Get-NazwaFolderu $b) + $(if ($g.Count -gt 1) { '~' + (Get-Skrot $b) }) }
+  }
+  $m
+}
+
+# ---------- pliki ----------
+
+function Write-Plik([string]$Sciezka, [string]$Tekst, $Kodowanie = $script:Utf8) {
+  $t = "$Sciezka.nowy"
+  [IO.File]::WriteAllText($t, $Tekst, $Kodowanie)
+  if ([IO.File]::Exists($Sciezka)) { [IO.File]::Replace($t, $Sciezka, [NullString]::Value) } else { [IO.File]::Move($t, $Sciezka) }
+}
+function Write-Json([string]$Sciezka, $Dane) { Write-Plik $Sciezka (ConvertTo-Json -InputObject $Dane -Depth 6) }
+# UTF-16 z BOM: rozpoznają go i SSMS, i sqlcmd, bez dodatkowych opcji.
+function Write-Sql([string]$Sciezka, [string]$Tekst) { Write-Plik $Sciezka $Tekst ([Text.Encoding]::Unicode) }
+function Read-Json([string]$Sciezka) { ConvertFrom-Json ([IO.File]::ReadAllText($Sciezka)) }
+
+if (-not ('MssqlKopie.Dysk' -as [type])) {
+  Add-Type -Namespace MssqlKopie -Name Dysk -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+public static extern bool GetDiskFreeSpaceEx(string folder, out ulong wolneDlaMnie, out ulong razem, out ulong wolne);
+'@
+}
+# Działa też dla woluminu podpiętego jako folder i dla udziału sieciowego.
+function Get-WolneMiejsce([string]$Folder) {
+  [uint64]$a = 0; [uint64]$b = 0; [uint64]$c = 0
+  if (-not [MssqlKopie.Dysk]::GetDiskFreeSpaceEx($Folder, [ref]$a, [ref]$b, [ref]$c)) { throw "Nie można odczytać wolnego miejsca: $Folder" }
+  $a
+}
+
+function Open-Blokada([string]$Folder) {
+  try { New-Object IO.FileStream((Join-Path $Folder '.blokada'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+  catch [IO.IOException] { throw "Inny bieg kopii tej instancji jeszcze trwa ($Folder\.blokada)" }
+}
+
+# ---------- kopia jednego pliku ----------
+
+# Robi kopię do <Plik>.tmp, sprawdza ją i dopiero wtedy nadaje nazwę <Plik>.
+# Różnicowa musi mieć za podstawę $Podstawa; w przeciwnym razie wynik ma ZlaPodstawa i plik znika.
+function New-Kopia($Polaczenie, [string]$Baza, [string]$Plik, [ValidateSet('pelna','roznicowa','archiwalna')][string]$Rodzaj, [string]$Podstawa) {
+  $tmp = "$Plik.tmp"
+  $opcje = @{ pelna = 'CHECKSUM, FORMAT, INIT'; roznicowa = 'DIFFERENTIAL, CHECKSUM, FORMAT, INIT'; archiwalna = 'COPY_ONLY, CHECKSUM, FORMAT, INIT' }[$Rodzaj]
+  $start = [DateTime]::UtcNow
+  try {
+    [void](Invoke-Sql $Polaczenie "BACKUP DATABASE @b TO DISK = @p WITH $opcje" @{ b = $Baza; p = $tmp })
+    [void](Invoke-Sql $Polaczenie 'RESTORE VERIFYONLY FROM DISK = @p WITH CHECKSUM' @{ p = $tmp })
+    $k = Get-OpisKopii $Polaczenie $tmp
+    $k.Rodzaj = $Rodzaj; $k.Plik = [IO.Path]::GetFileName($Plik); $k.Start = $start.ToString('o')
+    if ($k.NazwaBazy -cne $Baza) { throw "Nagłówek kopii opisuje inną bazę: $($k.NazwaBazy)" }
+    if ($Rodzaj -eq 'roznicowa' -and $k.Podstawa -ne $Podstawa) {
+      [IO.File]::Delete($tmp)
+      return @{ ZlaPodstawa = $true }
+    }
+    [IO.File]::Move($tmp, $Plik)
+    $k
+  } catch {
+    if ([IO.File]::Exists($tmp)) { try { [IO.File]::Delete($tmp) } catch { } }
+    throw
+  }
+}
+
+function Get-OpisKopii($Polaczenie, [string]$Plik) {
+  $n = @(Invoke-Sql $Polaczenie 'RESTORE HEADERONLY FROM DISK = @p' @{ p = $Plik })
+  if ($n.Count -ne 1) { throw "Oczekiwano jednej kopii w pliku, jest $($n.Count): $Plik" }
+  $n = $n[0]
+  if ($n.IsDamaged -or -not $n.HasBackupChecksums) { throw "Kopia uszkodzona albo bez sum kontrolnych: $Plik" }
+  $f = @(Invoke-Sql $Polaczenie 'RESTORE FILELISTONLY FROM DISK = @p' @{ p = $Plik } | ForEach-Object {
+      [ordered]@{ Id = [int64]$_.FileId; Logiczna = [string]$_.LogicalName; Fizyczna = [string]$_.PhysicalName; Typ = [string]$_.Type; Rozmiar = [int64]$_.Size } })
+  @{
+    NazwaBazy = [string]$n.DatabaseName; Guid = [string]$n.BackupSetGUID; Podstawa = [string]$n.DifferentialBaseGUID
+    Rodzina = [string]$n.FamilyGUID; WersjaSql = "$($n.SoftwareVersionMajor).$($n.SoftwareVersionMinor).$($n.SoftwareVersionBuild)"
+    Rozmiar = ([IO.FileInfo]$Plik).Length; Pliki = $f; ZlaPodstawa = $false
+  }
+}
+
+# ---------- komplety (pełna i jej różnicowe) ----------
+
+function Get-Komplety([string]$FolderBazy) {
+  if (-not [IO.Directory]::Exists($FolderBazy)) { return }
+  foreach ($d in [IO.Directory]::GetDirectories($FolderBazy)) {
+    $j = Join-Path $d 'komplet.json'
+    if (-not [IO.File]::Exists($j)) { continue }
+    $k = Read-Json $j
+    $k | Add-Member Folder $d -Force
+    $k.Kopie = @($k.Kopie)
+    # Gotowy, gdy pełna istnieje i ma zapisany rozmiar
+    $dobry = $k.Stan -eq 'gotowy'
+    if ($dobry) {
+      $k.Kopie = @($k.Kopie | Where-Object { $i = [IO.FileInfo](Join-Path $d $_.Plik); $i.Exists -and $i.Length -eq $_.Rozmiar })
+      $dobry = @($k.Kopie | Where-Object Rodzaj -eq 'pelna').Count -eq 1
+    }
+    $k | Add-Member Dobry $dobry -Force
+    $k
+  }
+}
+
+function Save-Komplet($Komplet) {
+  Write-Json (Join-Path $Komplet.Folder 'komplet.json') ($Komplet | Select-Object * -ExcludeProperty Folder, Dobry)
+}
+
+function Get-Pelna($Komplet) { $Komplet.Kopie | Where-Object Rodzaj -eq 'pelna' | Select-Object -First 1 }
+function Get-Roznicowa($Komplet, [DateTime]$Do = [DateTime]::MaxValue) {
+  $g = $Do.ToUniversalTime().ToString('o')
+  if ($Do -eq [DateTime]::MaxValue) { $g = '9999' }
+  $Komplet.Kopie | Where-Object { $_.Rodzaj -eq 'roznicowa' -and [string]::CompareOrdinal($_.Start, $g) -le 0 } | Sort-Object Start | Select-Object -Last 1
+}
+
+# Kasuje tylko pliki, które zna. Gdy w folderze leży coś obcego, folder zostaje.
+function Remove-Komplet($Komplet) {
+  $d = $Komplet.Folder
+  if (-not [IO.File]::Exists((Join-Path $d 'komplet.json'))) { throw "To nie jest komplet kopii: $d" }
+  foreach ($f in [IO.Directory]::GetFiles($d)) {
+    if ([IO.Path]::GetFileName($f) -match '^(pelna\.bak|roznicowa_[\d_-]+\.bak|restore\.sql|restore-proba\.sql)(\.tmp|\.nowy)?$') { [IO.File]::Delete($f) }
+  }
+  $obce = @([IO.Directory]::GetFileSystemEntries($d) | Where-Object { [IO.Path]::GetFileName($_) -notin 'komplet.json','komplet.json.nowy' })
+  [IO.File]::Delete((Join-Path $d 'komplet.json.nowy'))
+  [IO.File]::Delete((Join-Path $d 'komplet.json'))
+  if (-not $obce.Count) { [IO.Directory]::Delete($d) }
+}
+
+# ---------- skrypty odtworzenia ----------
+
+# Fragment T-SQL odtwarzający jedną bazę. Zmienne @nadpisz, @folder, @blad, @zle, @p1..@pN deklaruje wołający.
+# $Kopie: tablica obiektów { Wyrazenie = 'N''ścieżka''' ; Pliki = ... } - pełna, opcjonalnie różnicowa.
+function Get-BlokRestore([string]$Cel, $Kopie, [bool]$Recovery) {
+  $nz = Format-Nazwa $Cel; $tx = Format-Tekst $Cel; $kod = Get-NazwaFolderu $Cel
+  $s = New-Object Collections.Generic.List[string]
+  $s.Add("SET @blad = 0;")
+  $s.Add("IF DB_ID($tx) IS NOT NULL AND @nadpisz = 0")
+  $s.Add("BEGIN SET @blad = 1; RAISERROR(N'Baza %s istnieje. Zeby ja nadpisac, zmien na gorze @nadpisz = 0 na 1.', 16, 1, $tx); END")
+  $s.Add("ELSE IF DB_ID($tx) IS NOT NULL AND EXISTS (SELECT 1 FROM sys.databases WHERE name = $tx AND state = 0)")
+  $s.Add("BEGIN EXEC(" + (Format-Tekst "ALTER DATABASE $nz SET SINGLE_USER WITH ROLLBACK IMMEDIATE;") + "); IF @@ERROR <> 0 SET @blad = 1; END")
+  $znane = @(); $nr = 0
+  foreach ($k in $Kopie) {
+    $nr++
+    # MOVE przy różnicowej tylko dla plików dodanych po pełnej
+    $nowe = @($k.Pliki | Where-Object { $_.Id -notin $znane }); $znane += @($nowe | ForEach-Object { $_.Id })
+    $s.Add("IF @blad = 0"); $s.Add('BEGIN')
+    $i = 0; $m = @()
+    foreach ($f in $nowe) {
+      $i++
+      $e = switch ($f.Typ) { 'L' { '.ldf' } 'D' { if ($f.Id -eq 1) { '.mdf' } else { '.ndf' } } default { '' } }
+      $s.Add("  SET @p$i = COALESCE(@folder + " + (Format-Tekst "\${kod}_$($f.Id)$e") + ", " + (Format-Tekst $f.Fizyczna) + ");")
+      $m += "    MOVE " + (Format-Tekst $f.Logiczna) + " TO @p$i,"
+    }
+    $s.Add("  SET @plik = $($k.Wyrazenie);")
+    $s.Add("  RESTORE DATABASE $nz FROM DISK = @plik WITH FILE = 1, CHECKSUM,")
+    foreach ($x in $m) { $s.Add($x) }
+    if ($nr -eq 1) { $s.Add('    REPLACE,') }
+    $s.Add("    NORECOVERY, STATS = 10;")
+    $s.Add("  IF @@ERROR <> 0 SET @blad = 1;"); $s.Add('END')
+  }
+  if ($Recovery) { $s.Add("IF @blad = 0 BEGIN RESTORE DATABASE $nz WITH RECOVERY; IF @@ERROR <> 0 SET @blad = 1; END") }
+  $s.Add("IF @blad = 1")
+  $s.Add("BEGIN")
+  $s.Add("  SET @zle = @zle + $tx + N'; ';")
+  $s.Add("  IF EXISTS (SELECT 1 FROM sys.databases WHERE name = $tx AND state = 0 AND user_access = 1)")
+  $s.Add("    EXEC(" + (Format-Tekst "ALTER DATABASE $nz SET MULTI_USER;") + ");")
+  $s.Add("END")
+  $s.Add('')
+  $s -join "`r`n"
+}
+
+# Cały skrypt. $Pozycje: { Cel; Opis; Kopie }
+function Get-SkryptRestore($Pozycje, [string]$Naglowek, [string]$Folder, [bool]$Recovery, [string]$Dodatek = '') {
+  $ile = 1; foreach ($p in $Pozycje) { foreach ($k in $p.Kopie) { $ile = [Math]::Max($ile, @($k.Pliki).Count) } }
+  $s = New-Object Collections.Generic.List[string]
+  foreach ($l in $Naglowek -split "`r?`n") { $s.Add('-- ' + $l) }
+  $s.Add('-- Uruchamia administrator SQL. Caly plik to jeden wsad: nie dziel go i nie dodawaj GO.')
+  $s.Add('SET NOCOUNT ON; SET XACT_ABORT OFF;')
+  $s.Add('DECLARE @nadpisz bit = 0;                -- 1 = nadpisz istniejaca baze')
+  $f = if ($Folder) { Format-Tekst $Folder } else { 'NULL' }
+  $s.Add("DECLARE @folder nvarchar(260) = $f;    -- folder plikow bazy; NULL = miejsca oryginalne")
+  if ($Dodatek) { $s.Add($Dodatek) }
+  $s.Add("DECLARE @blad bit, @zle nvarchar(max) = N'', @plik nvarchar(400);")
+  $s.Add('DECLARE ' + ((1..$ile | ForEach-Object { "@p$_ nvarchar(400)" }) -join ', ') + ';')
+  $s.Add('')
+  foreach ($p in $Pozycje) {
+    foreach ($l in $p.Opis -split "`r?`n") { $s.Add('-- ' + $l) }
+    $s.Add((Get-BlokRestore $p.Cel $p.Kopie $Recovery))
+  }
+  $s.Add("IF @zle <> N'' RAISERROR(N'NIEODTWORZONE: %s', 16, 1, @zle);")
+  $s.Add("ELSE PRINT N'" + $(if ($Recovery) { 'GOTOWE.' } else { 'GOTOWE. Teraz uruchom setrecovery.sql.' }) + "';")
+  $s -join "`r`n"
+}
+
+function Get-Lokalnie([string]$Utc) { [DateTime]::Parse($Utc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime() }
+
+# Nazwa bazy w komentarzu nie może przerwać linii
+function Format-Komentarz([string]$t) { $t -replace '[\x00-\x1f\u0085\u2028\u2029]', '?' }
+
+function Get-Pozycja($Komplet, [string]$Cel, [DateTime]$Do = [DateTime]::MaxValue) {
+  $kopie = @(Get-Pelna $Komplet) + @(Get-Roznicowa $Komplet $Do | Where-Object { $_ })
+  $opis = "$(Format-Komentarz $Komplet.Baza): stan z $((Get-Lokalnie $kopie[-1].Start).ToString('yyyy-MM-dd HH:mm:ss')) ($(($kopie | ForEach-Object { $_.Rodzaj }) -join ' + '))"
+  [pscustomobject]@{
+    Cel = $Cel; Opis = $opis
+    Kopie = @($kopie | ForEach-Object { [pscustomobject]@{ Wyrazenie = (Format-Tekst (Join-Path $Komplet.Folder $_.Plik)); Pliki = @($_.Pliki) } })
+  }
+}
+
+function Get-NazwaProby([string]$Baza) { $(if ($Baza.Length -gt 122) { $Baza.Substring(0, 122) } else { $Baza }) + '_PROBA' }
+
+function Get-SkryptSetRecovery([string[]]$Bazy) {
+  $s = New-Object Collections.Generic.List[string]
+  $s.Add('-- Ostatni krok po restoreall.sql: przelacza odtworzone bazy w stan RECOVERY.')
+  $s.Add('SET NOCOUNT ON;')
+  foreach ($b in $Bazy) {
+    $s.Add("IF EXISTS (SELECT 1 FROM sys.databases WHERE name = $(Format-Tekst $b) AND state = 1) RESTORE DATABASE $(Format-Nazwa $b) WITH RECOVERY;")
+  }
+  $s -join "`r`n"
+}

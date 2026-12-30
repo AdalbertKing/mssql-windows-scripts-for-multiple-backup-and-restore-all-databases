@@ -1,0 +1,97 @@
+﻿#requires -Version 5.1
+# Archiwum nieużywanych baz. Ten skrypt nigdy niczego z archiwum nie kasuje.
+#   -Dodaj BAZA            baza, która jeszcze działa (pełna COPY_ONLY, nie rusza różnicowych)
+#   -DodajKomplet FOLDER   baza, której już nie ma: ostatni komplet z folderu kopii (polecenie podaje nocny bieg)
+#   -Lista                 co jest w archiwum
+#   -Sprawdz               sumy kontrolne w obu miejscach
+#   -Proba BAZA            próbne odtworzenie z DBCC CHECKDB, potem usunięcie próby
+#   -Okresowo              dla Harmonogramu: sumy co 28 dni, próba co 365 dni
+# Kod wyjścia: 0 dobrze, 1 ostrzeżenie, 2 błąd.
+[CmdletBinding(DefaultParameterSetName = 'Lista')]
+param(
+  [Parameter(Mandatory)][string]$Konfiguracja,
+  [Parameter(Mandatory, ParameterSetName = 'Dodaj')][string]$Dodaj,
+  [Parameter(Mandatory, ParameterSetName = 'Komplet')][string]$DodajKomplet,
+  [Parameter(ParameterSetName = 'Dodaj')][Parameter(ParameterSetName = 'Komplet')][string]$Firma = '',
+  [Parameter(ParameterSetName = 'Lista')][switch]$Lista,
+  [Parameter(Mandatory, ParameterSetName = 'Sprawdz')][switch]$Sprawdz,
+  [Parameter(Mandatory, ParameterSetName = 'Proba')][string]$Proba,
+  [Parameter(Mandatory, ParameterSetName = 'Okresowo')][switch]$Okresowo
+)
+. (Join-Path $PSScriptRoot 'wspolne.ps1')
+. (Join-Path $PSScriptRoot 'wspolne-archiwum.ps1')
+
+$kod = 0; $pol = $null; $blokada = $null
+function Zglos([string]$t, [int]$k = 0) { $script:kod = [Math]::Max($script:kod, $k); $script:raport += "$t`r`n"; Write-Output $t | Out-Host }
+$raport = ''
+
+try {
+  $ust = Read-Konfiguracja $Konfiguracja
+  if (-not $ust.Archiwum) { throw 'W konfiguracji brak ustawienia Archiwum' }
+  [void][IO.Directory]::CreateDirectory($ust.Archiwum)
+
+  switch ($PSCmdlet.ParameterSetName) {
+    'Lista' { Get-WpisyArchiwum $ust.Archiwum | Sort-Object Baza, Dane | Format-Table Baza, Firma, @{ n = 'Dane z'; e = { (Get-Lokalnie $_.Dane).ToString('yyyy-MM-dd HH:mm') } }, WersjaSql, @{ n = 'MB'; e = { [Math]::Round($_.Rozmiar / 1MB, 1) } }, Sprawdzono, Proba -AutoSize }
+
+    'Dodaj' {
+      $pol = Connect-Sql $ust.Instancja
+      $b = @(Invoke-Sql $pol 'SELECT name FROM sys.databases WHERE name = @b AND state = 0 AND database_id > 4' @{ b = $Dodaj })
+      if (-not $b.Count) { throw "Nie ma działającej bazy '$Dodaj'" }
+      $w = Add-DoArchiwumZBazy $pol $ust ([string]$b[0].name) $Firma
+      Zglos "Zarchiwizowana: $($w.Folder)"
+    }
+
+    'Komplet' {
+      # Ta sama blokada co nocny bieg: retencja nie może teraz ruszyć tych plików
+      $f = Join-Path $ust.FolderKopii (Get-NazwaInstancji $ust.Instancja)
+      $blokada = Open-Blokada $f
+      $d = [IO.Path]::GetFullPath($DodajKomplet).TrimEnd('\')
+      if (-not $d.StartsWith("$f\", [StringComparison]::OrdinalIgnoreCase)) { throw "Komplet musi leżeć w $f" }
+      $k = @(Get-Komplety (Split-Path $d) | Where-Object { $_.Folder -eq $d -and $_.Dobry })
+      if (-not $k.Count) { throw "To nie jest sprawdzony komplet: $d" }
+      $k = $k[0]
+      $pol = Connect-Sql $ust.Instancja
+      $kopie = @(Get-Pelna $k) + @(Get-Roznicowa $k | Where-Object { $_ })
+      $w = Add-DoArchiwumZPlikow $pol $ust $k.Baza $Firma $kopie @($kopie | ForEach-Object { Join-Path $k.Folder $_.Plik })
+      $k.Zarchiwizowany = [DateTime]::UtcNow.ToString('o')
+      Save-Komplet $k
+      Zglos "Zarchiwizowana: $($w.Folder)"
+      Zglos "Komplety w $(Split-Path $d) można teraz usunąć ręcznie."
+    }
+
+    'Sprawdz' { foreach ($w in @(Get-WpisyArchiwum $ust.Archiwum)) { $x = Test-WpisArchiwum $ust $w; if ($x) { Zglos "BŁĄD $($w.Baza): $x" 2 } else { Zglos "OK $($w.Baza) $($w.Folder)" } } }
+
+    'Proba' {
+      $w = @(Get-WpisyArchiwum $ust.Archiwum | Where-Object Baza -eq $Proba)
+      if (-not $w.Count) { throw "Brak '$Proba' w archiwum" }
+      $pol = Connect-Sql $ust.Instancja
+      foreach ($x in $w) { Invoke-ProbaArchiwum $pol $ust $x; Zglos "Próba udana: $($x.Baza), $($x.Folder)" }
+    }
+
+    'Okresowo' {
+      $teraz = [DateTime]::UtcNow
+      foreach ($w in @(Get-WpisyArchiwum $ust.Archiwum)) {
+        try {
+          if (-not $w.Sprawdzono -or ($teraz - (Get-Lokalnie $w.Sprawdzono).ToUniversalTime()).TotalDays -ge 28) {
+            $x = Test-WpisArchiwum $ust $w
+            if ($x) { throw $x }
+            Zglos "Sumy zgodne: $($w.Baza)"
+          }
+          if (-not $w.Proba -or ($teraz - (Get-Lokalnie $w.Proba).ToUniversalTime()).TotalDays -ge 365) {
+            if (-not $pol) { $pol = Connect-Sql $ust.Instancja }
+            if (Test-AdminSql $pol) { Invoke-ProbaArchiwum $pol $ust $w; Zglos "Próba udana: $($w.Baza)" }
+            else { Zglos "UWAGA $($w.Baza): zaległa próba odtworzenia. Administrator SQL: archiwum.ps1 -Konfiguracja $Konfiguracja -Proba '$($w.Baza.Replace("'", "''"))'" 1 }
+          }
+        } catch { Zglos "BŁĄD $($w.Baza) ($($w.Folder)): $(Get-BladSql $_)" 2 }
+      }
+    }
+  }
+  Write-Spis $ust
+  if (-not $ust.ArchiwumDrugie) { Zglos 'UWAGA: ArchiwumDrugie jest puste, archiwum ma tylko jedno miejsce.' 1 }
+} catch { Zglos "BŁĄD: $(Get-BladSql $_)" 2 }
+finally { if ($pol) { $pol.Dispose() }; if ($blokada) { $blokada.Dispose() } }
+
+if ($Okresowo) {
+  try { [Diagnostics.EventLog]::WriteEntry('mssql-kopie', "Archiwum, kod $kod`r`n$raport".Substring(0, [Math]::Min(30000, "Archiwum, kod $kod`r`n$raport".Length)), $(if ($kod -ge 2) { 'Error' } elseif ($kod) { 'Warning' } else { 'Information' }), 200 + $kod) } catch { }
+}
+exit $kod

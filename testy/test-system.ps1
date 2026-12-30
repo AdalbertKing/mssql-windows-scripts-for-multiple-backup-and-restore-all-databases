@@ -1,0 +1,83 @@
+﻿#requires -Version 5.1
+#requires -RunAsAdministrator
+# Prawdziwa instalacja (instaluj.ps1 + uprawnienia.sql) na instancji testowej i biegi z Harmonogramu jako SYSTEM.
+# Na końcu usuwa zadania i pliki, które sam założył. Wynik: D:\sqltest\system.txt
+param([Parameter(Mandatory)][string]$Uzytkownik)   # sysadmin instancji testowej, np. KOMPUTER\nazwa
+$ErrorActionPreference = 'Stop'
+function Zewn([scriptblock]$b) { $ErrorActionPreference = 'Continue'; & $b | Out-String }   # stderr programu to nie wyjątek
+Start-Transcript 'D:\sqltest\system.txt' -Force | Out-Null
+$nazwa = 'KOPIETEST'; $cel = "$env:ProgramFiles\mssql-kopie"; $ustF = "$env:ProgramData\mssql-kopie"
+$czysto = @(Get-ChildItem "$ustF\*.psd1" -ErrorAction SilentlyContinue | Where-Object Name -ne "$nazwa.psd1").Count -eq 0
+try {
+  if (-not $czysto) { throw "W $ustF są inne konfiguracje; to nie jest komputer testowy" }
+  . (Join-Path $PSScriptRoot 'pomoc.ps1')
+  $tag = "system_$(Get-Date -Format HHmmss)"; $f = "$T\kopie\$tag"
+  Usun-Bazy
+  Nowa-Baza 'przed nadaniem'
+  $u = "NT AUTHORITY\SYSTEM"; $u = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-18').Translate([Security.Principal.NTAccount]).Value
+  "Rola sysadmin konta ${u}: " + (@(Sql 'SELECT IS_SRVROLEMEMBER(N''sysadmin'', @u) AS r' @{ u = $u })[0]).r
+  $p = Nowa-Konfiguracja $tag @{ BazySystemowe = $true; Archiwum = "$T\archiwum\$tag"; ArchiwumDrugie = "$T\archiwum2\$tag"; Dziennik = "$ustF\dziennik" }
+  if (Test-Path "$ustF\$nazwa.psd1") { Remove-Item "$ustF\$nazwa.psd1" }   # ślad poprzedniego testu
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa 2>&1 }
+  Sprawdz 'instalacja bez pliku ustawień mówi, co zrobić' ($LASTEXITCODE -ne 0 -and $w -match 'Najpierw') $w
+  Copy-Item $p "$ustF\$nazwa.psd1"
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa -Godzina 10:00 -CoIleGodzin 2 -PrzezGodzin 10 2>&1 }
+  Sprawdz 'instalacja' ($LASTEXITCODE -eq 0) $w
+
+  function Zadanie([string]$n) {
+    $przed = (Get-ScheduledTaskInfo -TaskPath '\mssql-kopie\' -TaskName $n).LastRunTime
+    Start-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName $n
+    $do = (Get-Date).AddSeconds(90)
+    do { Start-Sleep -Milliseconds 500; $s = (Get-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName $n).State } while ((Get-Date) -lt $do -and ($s -eq 'Running' -or (Get-ScheduledTaskInfo -TaskPath '\mssql-kopie\' -TaskName $n).LastRunTime -eq $przed))
+    (Get-ScheduledTaskInfo -TaskPath '\mssql-kopie\' -TaskName $n).LastTaskResult
+  }
+  $k = Zadanie "kopia $nazwa"
+  $s = if (Test-Path "$f\KOPIETEST\STAN.json") { Stan $f }
+  Sprawdz "bez praw w SQL: kod $k" ($k -in 2, 3)
+  if ($s) { "   komunikat: $((@($s.Bazy | Where-Object Baza -eq 'przed nadaniem')[0]).Komunikat)" }
+
+  $kod = Uruchom-Sql "$cel\uprawnienia.sql"
+  Sprawdz 'uprawnienia.sql' ($kod -eq 0) $script:Wyjscie
+  $kod = Uruchom-Sql "$cel\uprawnienia.sql"
+  Sprawdz 'uprawnienia.sql drugi raz' ($kod -eq 0) $script:Wyjscie
+  Nowa-Baza 'po nadaniu'
+  $k = Zadanie "kopia $nazwa"; $s = Stan $f
+  Sprawdz "SYSTEM bez sysadmin: kod $k, z master, msdb i nową bazą" ($k -eq 0 -and @($s.Bazy | Where-Object Wynik -eq 'OK').Count -eq 4) ($s | ConvertTo-Json -Depth 5)
+  foreach ($b in 'przed nadaniem','po nadaniu') { Dopisz $b }
+  $wzor = Odcisk 'po nadaniu'
+  $k = Zadanie "kopia $nazwa"; $s = Stan $f
+  Sprawdz "SYSTEM: różnicowe, kod $k" ($k -eq 0 -and @($s.Bazy | Where-Object Rodzaj -eq 'roznicowa').Count -eq 2) ($s | ConvertTo-Json -Depth 5)
+  Sprawdz 'odtworzenie kopii zrobionej przez SYSTEM' ((Uruchom-Sql "$((Komplety $f 'po nadaniu')[-1].Folder)\restore-proba.sql") -eq 0 -and (Odcisk 'po nadaniu_PROBA') -eq $wzor) $script:Wyjscie
+
+  # Baza odtworzona z pliku, w którym SYSTEM nie miał użytkownika
+  Nowa-Baza 'tymczasowa'; [void](Sql "EXEC [tymczasowa].sys.sp_executesql @s" @{ s = "DROP USER $(Format-Nazwa $u)" })
+  [void](Sql "BACKUP DATABASE [tymczasowa] TO DISK = N'$T\kopie\tym_$tag.bak' WITH INIT, COPY_ONLY")
+  [void](Sql "DROP DATABASE [tymczasowa]; RESTORE DATABASE [tymczasowa] FROM DISK = N'$T\kopie\tym_$tag.bak'")
+  $k = Zadanie "kopia $nazwa"; $s = Stan $f; $m = (@($s.Bazy | Where-Object Baza -eq 'tymczasowa')[0]).Komunikat
+  Sprawdz "odtworzona baza bez prawa: kod $k i podpowiedź" ($k -eq 2 -and $m -match 'uprawnienia\.sql') $m
+  "   komunikat: $m"
+  [void](Uruchom-Sql "$cel\uprawnienia.sql")
+  $k = Zadanie "kopia $nazwa"
+  Sprawdz "po ponownym uprawnienia.sql: kod $k" ($k -eq 0)
+
+  # Archiwum jako SYSTEM: próba wymaga odtworzenia i usunięcia własnej bazy
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$cel\archiwum.ps1" -Konfiguracja $nazwa -Dodaj 'po nadaniu' 2>&1 }
+  Sprawdz 'archiwum: dodanie' ($LASTEXITCODE -eq 0) $w
+  $k = Zadanie "archiwum $nazwa"
+  . (Join-Path $Repo 'wspolne-archiwum.ps1')
+  Sprawdz "archiwum z Harmonogramu jako SYSTEM: kod $k, próba zapisana" ($k -eq 0 -and (@(Get-WpisyArchiwum "$T\archiwum\$tag")[0]).Proba)
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'mssql-kopie' } -MaxEvents 20 | Select-Object Id, LevelDisplayName, @{ n = 'Tekst'; e = { ($_.Message -split "`r?`n")[0] } } | Format-Table -AutoSize -Wrap
+  Sprawdz 'Dziennik zdarzeń: są wpisy biegu i archiwum' (@(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'mssql-kopie' } | Where-Object Id -ge 200).Count -ge 1)
+
+  $a = (Get-Acl $ustF).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique
+  Sprawdz 'folder ustawień: tylko administratorzy i SYSTEM' (("$a") -eq 'S-1-5-18 S-1-5-32-544') "$a"
+  Usun-Bazy
+  "WYNIK: dobre $script:Dobre, zle $script:Zle"
+} catch { "PRZERWANE: $_ $($_.InvocationInfo.PositionMessage)" }
+finally {
+  if ($czysto) {
+    Get-ScheduledTask -TaskPath '\mssql-kopie\' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
+    "Zostają do obejrzenia: $cel, $ustF (usuwa je człowiek)"
+  }
+  Stop-Transcript | Out-Null
+}

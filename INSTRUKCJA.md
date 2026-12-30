@@ -1,0 +1,116 @@
+# Instrukcja, wersja 4.0
+
+Cykliczne kopie wszystkich baz jednej instancji MS SQL: pełne i różnicowe, ze skryptami odtworzenia po każdym biegu.
+
+## Wymagania
+
+- Windows z PowerShell 5.1; skrypt działa na tym samym komputerze co SQL Server.
+- SQL Server także w edycji Express. Sprawdzone na 2019 Express (15.0.2000.5).
+- sqlcmd i SQL Agent nie są potrzebne do robienia kopii.
+
+## Instalacja
+
+1. Skopiuj `przyklad.psd1` do `C:\ProgramData\mssql-kopie\INSERTGT.psd1` i popraw ustawienia.
+   Nazwa pliku to nazwa konfiguracji. Druga instancja = drugi plik.
+2. PowerShell jako administrator, w folderze ze skryptami:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\instaluj.ps1 -Konfiguracja INSERTGT -Godzina 20:00
+   ```
+
+   Różnicowe co 2 godziny od 10:00 do 20:00: `-Godzina 10:00 -CoIleGodzin 2 -PrzezGodzin 10`.
+3. Administrator SQL uruchamia `C:\Program Files\mssql-kopie\uprawnienia.sql`.
+4. Uruchom zadanie `\mssql-kopie\kopia INSERTGT` w Harmonogramie i sprawdź `STAN.json`.
+
+**Gdy obcy program robi własne pełne kopie**, ustaw `Tryb = 'tylko-pelne'`, dopóki go nie wyłączysz. Inaczej każda
+jego kopia przestawi punkt odniesienia i zamiast różnicowej powstanie pełna z ostrzeżeniem.
+
+## Wynik biegu
+
+| kod | znaczenie |
+|---|---|
+| 0 | wszystkie bazy mają nową, sprawdzoną kopię |
+| 1 | jak wyżej, ale są ostrzeżenia (także: baza OFFLINE) |
+| 2 | co najmniej jedna baza bez nowej kopii |
+| 3 | bieg się nie odbył albo został przerwany |
+
+Szczegóły: `STAN.json` w folderze kopii, dziennik w `C:\ProgramData\mssql-kopie\dziennik`, Dziennik zdarzeń Windows
+(Aplikacja, źródło `mssql-kopie`, identyfikator 100 + kod).
+
+## Odtwarzanie
+
+Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest jednym wsadem: uruchamiaj całość.
+
+| co | skrypt |
+|---|---|
+| jedna baza | `<baza>\<data>\restore.sql` |
+| próba obok produkcji | `<baza>\<data>\restore-proba.sql`, powstaje `<baza>_PROBA` |
+| wszystkie bazy | `restoreall.sql`, potem `setrecovery.sql` |
+| inny dzień, nazwa, miejsce | `gensql.ps1`, przykład niżej |
+
+- Gdy baza istnieje, skrypt odmawia. Żeby ją nadpisać, zmień na górze `@nadpisz bit = 0` na `1`.
+- Inny serwer, inne dyski: wpisz folder w `@folder`. Musi istnieć, a usługa SQL musi mieć tam prawo zapisu.
+- Przy sqlcmd dodaj `-x`. Bez tego nazwa bazy zawierająca `$(...)` byłaby czytana jako zmienna.
+- Baz z nazwą kończącą się na `_PROBA` bieg nie kopiuje. Po próbie usuń taką bazę.
+- `master` i `msdb` mają kopie, ale nie mają skryptu: ich odtwarzanie opisuje
+  [Microsoft](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/restore-the-master-database-transact-sql).
+- Na nowym serwerze loginy SQL trzeba założyć osobno: są w `master`, nie w kopiach baz.
+
+```powershell
+& 'C:\Program Files\mssql-kopie\gensql.ps1' -Konfiguracja INSERTGT -Baza FIRMA -Data 2026-12-28 -JakoNazwa FIRMA_STARA -Folder D:\proba-sql
+```
+
+## Retencja
+
+- Zostaje `Komplety` ostatnich kompletów (pełna i jej różnicowe). Kasowanie dopiero po sprawdzeniu nowej pełnej.
+- Baza, która zniknęła z serwera, i dawna baza zastąpiona inną o tej samej nazwie: kopie zostają, a bieg podaje gotowe
+  polecenie przeniesienia do archiwum.
+- Skrypt kasuje tylko własne pliki. Gdy w folderze kompletu leży coś obcego, folder zostaje.
+
+## Archiwum nieużywanych baz
+
+Skrypt niczego z archiwum nie kasuje. Każdy wpis: `kopia.zip`, `kopia.json`, `restore.sql`; spis w `spis.csv`.
+
+```powershell
+& 'C:\Program Files\mssql-kopie\archiwum.ps1' -Konfiguracja INSERTGT -Dodaj FIRMA -Firma 'Pełna nazwa firmy'
+& 'C:\Program Files\mssql-kopie\archiwum.ps1' -Konfiguracja INSERTGT -Lista
+& 'C:\Program Files\mssql-kopie\archiwum.ps1' -Konfiguracja INSERTGT -Sprawdz
+& 'C:\Program Files\mssql-kopie\archiwum.ps1' -Konfiguracja INSERTGT -Proba FIRMA
+```
+
+Zanim usuniesz bazę z serwera: `-Dodaj`, potem `-Proba`, dopiero potem usunięcie.
+Zadanie `archiwum INSERTGT` co sobotę sprawdza wpisy, którym minęło 28 dni od kontroli sum albo 365 dni od próby.
+
+`ArchiwumDrugie` w sieci: zadanie działa jako SYSTEM i wchodzi tam jako konto komputera, nie jako użytkownik.
+Tego wariantu nie testowano.
+
+## Import starych plików mdf/ldf
+
+`import-mdf.ps1` podłącza kopie plików, sprawdza je i zapisuje w archiwum. **Tylko na testowym SQL**, w wersji nie nowszej
+niż serwer, na którym bazy mają być otwierane. Bazy żywe podaj w `-Pomin`.
+
+```powershell
+.\import-mdf.ps1 -Konfiguracja D:\test\import.psd1 -Zrodlo D:\test\stare-pliki -Raport D:\test\raport.csv -Pomin ZYWA1,ZYWA2
+```
+
+## Prawa
+
+Zadanie działa jako SYSTEM. `uprawnienia.sql` daje mu `db_backupoperator` w każdej bazie i w `model` oraz `CREATE ANY DATABASE`.
+Nowe bazy dziedziczą prawo z `model`. Baza dołączona lub odtworzona z pliku go nie ma, jeśli nie było go w pliku: bieg kończy się
+wtedy kodem 2 i podaje polecenie; wystarczy ponownie uruchomić `uprawnienia.sql`.
+
+Zadanie z Harmonogramu może mieć w SQL więcej, niż wynika z `uprawnienia.sql`. Na Windows 10 z SQL 2019 proces SYSTEM dostaje grupę
+`NT SERVICE\Winmgmt`, a ta po instalacji SQL jest sysadmin. Dlatego nocny bieg sam ogranicza swoją sesję do praw loginu SYSTEM.
+Nie jest to zabezpieczenie przed kimś, kto ma już prawa administratora Windows.
+
+Próbne odtworzenie z archiwum wymaga roli sysadmin. Gdy zadanie `archiwum` jej nie ma, zgłasza zaległą próbę z gotowym poleceniem.
+
+## Czego zestaw nie robi
+
+Kopii dziennika transakcji (baza w modelu FULL dostaje ostrzeżenie), kopii zdalnych instancji, poczty.
+`RESTORE VERIFYONLY` nie dowodzi, że dane są dobre: raz na jakiś czas zrób próbę odtworzenia.
+
+## Testy
+
+`testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1` działają tylko na niej
+i **usuwają z niej wszystkie bazy użytkownika**. `test-system.ps1` (administrator) sprawdza zadanie na koncie SYSTEM.
