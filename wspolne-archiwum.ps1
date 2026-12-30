@@ -121,12 +121,28 @@ function Write-Spis($Ust) {
   if ($Ust.ArchiwumDrugie -and [IO.Directory]::Exists($Ust.ArchiwumDrugie)) { Write-Plik (Join-Path $Ust.ArchiwumDrugie 'spis.csv') $t }
 }
 
+# Czy wpis w drugim miejscu jest pełny i ten sam. Zwraca powód albo pusty tekst.
+function Test-Replika($Ust, $Wpis, [bool]$Suma) {
+  $d2 = Get-FolderDrugi $Ust $Wpis.Folder
+  foreach ($n in 'kopia.zip','restore.sql','kopia.json') { if (-not [IO.File]::Exists((Join-Path $d2 $n))) { return "brak $(Join-Path $d2 $n)" } }
+  try { $o = Read-Json (Join-Path $d2 'kopia.json') } catch { return "nieczytelny $(Join-Path $d2 'kopia.json')" }
+  if ($o.Baza -cne $Wpis.Baza -or $o.Dane -ne $Wpis.Dane -or $o.Sha256 -ne $Wpis.Sha256) { return "opis innej kopii w $d2" }
+  if ((Get-SumaPliku (Join-Path $d2 'restore.sql')) -ne (Get-SumaPliku (Join-Path $Wpis.Folder 'restore.sql'))) { return "zmieniona zawartość $(Join-Path $d2 'restore.sql')" }
+  $z = Join-Path $d2 'kopia.zip'
+  if (([IO.FileInfo]$z).Length -ne $Wpis.Rozmiar -or ($Suma -and (Get-SumaPliku $z) -ne $Wpis.Sha256)) { return "zmieniona zawartość $z" }
+  ''
+}
+
 # $Kopie: opisy (Plik, Rodzaj, Start, Guid, Podstawa, Pliki), $Pliki: ich pełne ścieżki
 # Dopisuje wpis do drugiego miejsca, jeśli go tam nie ma. Zwraca $true, gdy coś skopiowała.
-function Copy-DoDrugiego($Ust, $Wpis) {
+# Istniejący wpis musi się zgadzać: zawsze rozmiar i opis, a z $Suma także zawartość ZIP.
+function Copy-DoDrugiego($Ust, $Wpis, [bool]$Suma = $false) {
   $d2 = Get-FolderDrugi $Ust $Wpis.Folder; $t2 = "$d2.w-toku"
-  if ([IO.File]::Exists((Join-Path $d2 'kopia.zip'))) { return $false }
-  if ([IO.Directory]::Exists($d2)) { throw "Folder w drugim miejscu nie ma kopia.zip, sprawdź ręcznie: $d2" }
+  if ([IO.Directory]::Exists($d2)) {
+    $x = Test-Replika $Ust $Wpis $Suma
+    if ($x) { throw "$x. Przenieś ten folder w inne miejsce i uruchom -Uzupelnij: $d2" }
+    return $false
+  }
   if ((Get-WolneMiejsce $Ust.ArchiwumDrugie) -lt ($Wpis.Rozmiar + 2MB)) { throw "Za mało miejsca w $($Ust.ArchiwumDrugie)" }
   [void][IO.Directory]::CreateDirectory($t2)   # po przerwanym kopiowaniu nadpisuje własne pliki
   foreach ($n in 'kopia.zip','restore.sql','kopia.json') { [IO.File]::Copy((Join-Path $Wpis.Folder $n), (Join-Path $t2 $n), $true) }
@@ -182,12 +198,10 @@ function Get-SkryptArchiwum($Wpis, [string]$Cel, [string]$Zrodlo, [string]$Folde
 }
 
 function Test-WpisArchiwum($Ust, $Wpis, [bool]$ZapiszDate = $true) {
-  $miejsca = @($Wpis.Folder); if ($Ust.ArchiwumDrugie) { $miejsca += Get-FolderDrugi $Ust $Wpis.Folder }
-  foreach ($m in $miejsca) {
-    $z = Join-Path $m 'kopia.zip'
-    if (-not [IO.File]::Exists($z)) { return "brak $z" }
-    if ((Get-SumaPliku $z) -ne $Wpis.Sha256) { return "zmieniona zawartość $z" }
-  }
+  $z = Join-Path $Wpis.Folder 'kopia.zip'
+  if (-not [IO.File]::Exists($z)) { return "brak $z" }
+  if ((Get-SumaPliku $z) -ne $Wpis.Sha256) { return "zmieniona zawartość $z" }
+  if ($Ust.ArchiwumDrugie) { $x = Test-Replika $Ust $Wpis $true; if ($x) { return $x } }
   if (-not $ZapiszDate) { return '' }
   $Wpis.Sprawdzono = [DateTime]::UtcNow.ToString('o')
   Save-Wpis $Ust $Wpis

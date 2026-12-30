@@ -103,7 +103,10 @@ Drugie miejsce można dodać w dowolnej chwili: wpisz folder w konfiguracji, pod
 `-Uzupelnij` dopisuje brakujące wpisy i sprawdza ich sumy; zadanie `archiwum` robi to samo co sobotę.
 
 - Drugie miejsce odłączone: nowa baza trafia do głównego, a skrypt ostrzega (kod 1). Nie usuwaj wtedy bazy ani jej kompletów,
-  dopóki `-Uzupelnij` nie skończy się kodem 0.
+  dopóki `-Uzupelnij` nie skończy się kodem 0. Do tego czasu nocny bieg też ostrzega, a zgodę na usunięcie podaje dopiero,
+  gdy sumy zgadzają się w obu miejscach.
+- Zgoda na usunięcie dotyczy zawsze jednego, wymienionego kompletu. Foldery obok mogą być jedynymi kopiami innej bazy o tej samej nazwie.
+- Kopia w drugim miejscu uszkodzona albo niepełna: `-Uzupelnij` kończy się kodem 2 i wskazuje folder. Przenieś go w inne miejsce i uruchom `-Uzupelnij` jeszcze raz.
 - Data kontroli zapisuje się tylko wtedy, gdy sprawdzono wszystkie miejsca z konfiguracji.
 - Awaria głównego dysku: wpisz drugie miejsce jako `Archiwum`, nowy dysk jako `ArchiwumDrugie`, potem `-Zaloz` i `-Uzupelnij`.
 

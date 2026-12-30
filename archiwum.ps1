@@ -31,8 +31,29 @@ $raport = ''
 function Update-Drugie {
   if (-not $ust.ArchiwumDrugie) { return }
   foreach ($w in @(Get-WpisyArchiwum $ust.Archiwum)) {
-    try { if (Copy-DoDrugiego $ust $w) { Zglos "Drugie miejsce: dopisana $($w.Baza)" } } catch { Zglos "BŁĄD, drugie miejsce, $($w.Baza): $($_.Exception.Message)" 2 }
+    try { if (Copy-DoDrugiego $ust $w ($tryb -eq 'Uzupelnij')) { Zglos "Drugie miejsce: dopisana $($w.Baza)" } } catch { Zglos "BŁĄD, drugie miejsce, $($w.Baza): $($_.Exception.Message)" 2 }
   }
+  Update-Znaczniki
+}
+# Zgoda na usunięcie kompletów pada dopiero, gdy wpis leży w obu miejscach i obie sumy się zgadzają
+function Update-Znaczniki {
+  $f = Join-Path $ust.FolderKopii (Get-NazwaInstancji $ust.Instancja)
+  if (-not [IO.Directory]::Exists($f)) { return }
+  $czeka = { foreach ($d in [IO.Directory]::GetDirectories($f)) { Get-Komplety $d | Where-Object { $_.Zarchiwizowany -and $_.DrugieMiejsce -ne $ust.ArchiwumDrugie } } }
+  if (-not @(& $czeka).Count) { return }
+  $moja = $null
+  try {
+    if (-not $blokada) { $moja = Open-Blokada $f }
+    foreach ($k in @(& $czeka)) {
+      $dane = (@(Get-Pelna $k) + @(Get-Roznicowa $k | Where-Object { $_ }))[-1].Start
+      $w = @(Get-WpisyArchiwum $ust.Archiwum | Where-Object { $_.Baza -ceq $k.Baza -and $_.Dane -eq $dane })
+      $x = if ($w.Count) { Test-WpisArchiwum $ust $w[0] $false } else { 'nie ma tego stanu w archiwum' }
+      if ($x) { Zglos "Nie usuwaj $($k.Folder): $x" 1; continue }
+      $k.DrugieMiejsce = $ust.ArchiwumDrugie; Save-Komplet $k
+      Zglos "W obu miejscach archiwum. $(Format-Zgoda $k)"
+    }
+  } catch { Zglos "Nie potwierdzono drugiego miejsca, komplety zostaw: $($_.Exception.Message)" 1 }
+  finally { if ($moja) { $moja.Dispose() } }
 }
 
 try {
@@ -80,7 +101,7 @@ try {
       $k.Zarchiwizowany = [DateTime]::UtcNow.ToString('o')
       Save-Komplet $k
       Zglos "Zarchiwizowana: $($w.Folder)"
-      if ($oba) { $usunac = "Komplety w $(Split-Path $d) można teraz usunąć ręcznie." } else { Zglos "Nie usuwaj kompletów w $(Split-Path $d), dopóki -Uzupelnij nie zapisze drugiego miejsca." 1 }
+      if ($oba -and -not $ust.ArchiwumDrugie) { $usunac = Format-Zgoda $k } elseif (-not $oba) { Zglos "Nie usuwaj $d, dopóki -Uzupelnij nie zapisze drugiego miejsca." 1 }
     }
 
     'Sprawdz' { foreach ($w in @(Get-WpisyArchiwum $ust.Archiwum)) { $x = Test-WpisArchiwum $ust $w $oba; if ($x) { Zglos "BŁĄD $($w.Baza): $x" 2 } else { Zglos "OK $($w.Baza) $($w.Folder)" } } }
