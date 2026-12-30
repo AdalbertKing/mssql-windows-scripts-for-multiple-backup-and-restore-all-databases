@@ -8,12 +8,20 @@ param(
   [int]$PrzezGodzin = 0,                         # np. co 2 przez 10: od 10:00 do 20:00
   [switch]$BezZadania,
   # Istniejący folder kopii z dostępem dla wszystkich: Sprawdz = odmowa, Zabezpiecz = tylko administratorzy, SYSTEM i SQL, Zostaw = bez zmian
-  [ValidateSet('Sprawdz','Zabezpiecz','Zostaw')][string]$PrawaFolderow = 'Sprawdz'
+  [ValidateSet('Sprawdz','Zabezpiecz','Zostaw')][string]$PrawaFolderow = 'Sprawdz',
+  # Grupa albo konto, które może uruchomić zadanie kopii bez praw administratora. '' odbiera prawo; bez parametru zostaje, jak było.
+  [string]$Uruchamiajacy
 )
 $ErrorActionPreference = 'Stop'
 $cel = Join-Path $env:ProgramFiles 'mssql-kopie'
 $ustF = Join-Path $env:ProgramData 'mssql-kopie'
 $admin = '*S-1-5-32-544'; $system = '*S-1-5-18'
+if ($Uruchamiajacy -and $BezZadania) { throw '-Uruchamiajacy dotyczy zadania, a podano -BezZadania' }
+$sidUr = ''
+if ($Uruchamiajacy) {
+  try { $sidUr = (New-Object Security.Principal.NTAccount $Uruchamiajacy).Translate([Security.Principal.SecurityIdentifier]).Value }
+  catch { throw "Windows nie zna konta ani grupy '$Uruchamiajacy'" }
+}
 
 # Grupy obejmujące zwykłych użytkowników: Wszyscy, Użytkownicy uwierzytelnieni, Interaktywni, Użytkownicy, Goście, Użytkownicy domeny
 function Get-SzerokiDostep([string]$Folder) {
@@ -49,7 +57,7 @@ Set-Prawa $ustF @() 'Zabezpiecz'
 $plik = Join-Path $ustF "$Konfiguracja.psd1"
 if (-not (Test-Path -LiteralPath $plik)) { throw "Najpierw utwórz $plik (wzór: przyklad.psd1), potem uruchom ponownie." }
 [void][IO.Directory]::CreateDirectory($cel)
-foreach ($f in 'wspolne.ps1','backupall.ps1','backupall.bat','gensql.ps1','archiwum.ps1','wspolne-archiwum.ps1','uprawnienia.sql','INSTRUKCJA.md') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $cel -Force }
+foreach ($f in 'wspolne.ps1','backupall.ps1','backupall.bat','gensql.ps1','archiwum.ps1','wspolne-archiwum.ps1','uprawnienia.sql','uruchom-kopie.ps1','uruchom-kopie.bat','sprawdz-prawa.ps1','INSTRUKCJA.md') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $cel -Force }
 
 . (Join-Path $cel 'wspolne.ps1')
 $ust = Read-Konfiguracja $Konfiguracja
@@ -71,6 +79,13 @@ if (-not $BezZadania) {
   if ($jest -and -not ($PSBoundParameters.ContainsKey('Godzina') -or $PSBoundParameters.ContainsKey('CoIleGodzin') -or $PSBoundParameters.ContainsKey('PrzezGodzin'))) { $w = $jest.Triggers; 'Godziny zadania bez zmian.' }
   $c = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument "/d /c `"`"$cel\backupall.bat`" `"$Konfiguracja`"`""
   Register-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName "kopia $Konfiguracja" -Action $c -Trigger $w -Principal $kto -Settings $nast -Force | Out-Null
+  if ($PSBoundParameters.ContainsKey('Uruchamiajacy')) {
+    # Odczyt i uruchomienie, bez zmiany: treść zadania działającego jako SYSTEM zmienia tylko administrator
+    $h = New-Object -ComObject Schedule.Service; $h.Connect()
+    $sddl = 'D:(A;;FA;;;BA)(A;;FA;;;SY)'; if ($sidUr) { $sddl += "(A;;GRGX;;;$sidUr)" }
+    $h.GetFolder('\mssql-kopie').GetTask("kopia $Konfiguracja").SetSecurityDescriptor($sddl, 0)
+    if ($sidUr) { "Zadanie może uruchamiać ${Uruchamiajacy}: `"$cel\uruchom-kopie.bat`" `"$Konfiguracja`"" } else { 'Zadanie może uruchamiać tylko administrator.' }
+  }
   if ($ust.Archiwum) {
     # Dysk archiwum może być teraz odłączony: to nie zatrzymuje instalacji kopii
     & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$cel\archiwum.ps1" -Konfiguracja $Konfiguracja -Zaloz
@@ -80,4 +95,5 @@ if (-not $BezZadania) {
     Register-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName "archiwum $Konfiguracja" -Action $c -Trigger $w -Principal $kto -Settings $nast -Force | Out-Null
   }
 }
-"Gotowe. Teraz administrator SQL uruchamia: $cel\uprawnienia.sql"
+"Gotowe. Teraz administrator SQL uruchamia: $cel\uprawnienia.sql
+Potem sprawdź prawa: powershell -ExecutionPolicy Bypass -File `"$cel\sprawdz-prawa.ps1`" -Konfiguracja `"$Konfiguracja`""

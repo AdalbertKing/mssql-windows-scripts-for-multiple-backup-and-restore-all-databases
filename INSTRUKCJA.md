@@ -22,7 +22,8 @@ Cykliczne kopie wszystkich baz jednej instancji MS SQL: pełne i różnicowe, ze
    Gdy folder kopii już istnieje i mają do niego dostęp zwykli użytkownicy, instalator odmówi. `-PrawaFolderow Zabezpiecz`
    ogranicza dostęp do administratorów, SYSTEM i usługi SQL, `Zostaw` nie zmienia niczego.
 3. Administrator SQL uruchamia `C:\Program Files\mssql-kopie\uprawnienia.sql`.
-4. Uruchom zadanie `\mssql-kopie\kopia INSERTGT` w Harmonogramie i sprawdź `STAN.json`.
+4. Sprawdź prawa (jako administrator Windows i SQL): `sprawdz-prawa.ps1`, opis w części „Prawa”.
+5. Uruchom zadanie `\mssql-kopie\kopia INSERTGT` w Harmonogramie i sprawdź `STAN.json`.
 
 **Gdy obcy program robi własne pełne kopie**, ustaw `Tryb = 'tylko-pelne'`, dopóki go nie wyłączysz. Inaczej każda
 jego kopia przestawi punkt odniesienia i zamiast różnicowej powstanie pełna z ostrzeżeniem.
@@ -130,6 +131,36 @@ niż serwer, na którym bazy mają być otwierane. Bazy żywe podaj w `-Pomin`.
 
 ## Prawa
 
+### Kopia na żądanie bez praw administratora
+
+Użytkownik nie robi kopii sam, tylko uruchamia zadanie, a kopię robi SYSTEM. Nie potrzebuje praw w SQL ani w folderach
+i nie widzi plików kopii. Administrator nadaje prawo raz, grupie albo kontu:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\instaluj.ps1 -Konfiguracja INSERTGT -Uruchamiajacy 'FIRMA\Kopie SQL'
+```
+
+Użytkownik uruchamia:
+
+```powershell
+& 'C:\Program Files\mssql-kopie\uruchom-kopie.bat' INSERTGT
+```
+
+Skrypt czeka na koniec i zwraca kod biegu (tabela wyżej). Gdy kopia już trwa, czeka na jej wynik. Ponowna instalacja bez
+`-Uruchamiajacy` niczego nie zmienia, `-Uruchamiajacy ''` (w otwartym PowerShellu) odbiera prawo.
+
+### Czego brakuje
+
+```powershell
+powershell -ExecutionPolicy Bypass -File 'C:\Program Files\mssql-kopie\sprawdz-prawa.ps1' -Konfiguracja INSERTGT
+```
+
+Wypisuje braki w każdej bazie i w folderach, z poleceniem naprawy; sam praw nie zmienia. Uruchamia administrator Windows, który jest
+też administratorem SQL. `-Dla Ja` sprawdza konto uruchamiające zamiast nocnego zadania. Kod: 0 prawa są, 2 czegoś brakuje,
+3 czegoś nie dało się sprawdzić. Prawo usługi SQL do folderu sprawdza próbną kopią bazy `model`, zaraz kasowaną; w historii `msdb` zostaje wpis.
+
+### Zadanie SYSTEM
+
 Zadanie działa jako SYSTEM. `uprawnienia.sql` daje mu `db_backupoperator` w każdej bazie i w `model` oraz `CREATE ANY DATABASE`.
 Nowe bazy dziedziczą prawo z `model`. Baza dołączona lub odtworzona z pliku go nie ma, jeśli nie było go w pliku: bieg kończy się
 wtedy kodem 2 i podaje polecenie; wystarczy ponownie uruchomić `uprawnienia.sql`.
@@ -147,5 +178,6 @@ Kopii dziennika transakcji (baza w modelu FULL dostaje ostrzeżenie), kopii zdal
 
 ## Testy
 
-`testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1`, `test-dysk.ps1` działają tylko na niej
+`testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1`, `test-dysk.ps1`, `test-audyt.ps1` działają tylko na niej
 i **usuwają z niej wszystkie bazy użytkownika**. `test-system.ps1` (administrator) sprawdza zadanie na koncie SYSTEM.
+`test-uprawnienia.ps1` zakłada i usuwa tylko własne bazy.

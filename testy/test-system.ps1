@@ -66,6 +66,34 @@ try {
   Sprawdz "SYSTEM: różnicowe, kod $k" ($k -eq 0 -and @($s.Bazy | Where-Object Rodzaj -eq 'roznicowa').Count -eq 2) ($s | ConvertTo-Json -Depth 5)
   Sprawdz 'odtworzenie kopii zrobionej przez SYSTEM' ((Uruchom-Sql "$((Komplety $f 'po nadaniu')[-1].Folder)\restore-proba.sql") -eq 0 -and (Odcisk 'po nadaniu_PROBA') -eq $wzor) $script:Wyjscie
 
+  # Zwykły proces użytkownika, bez podniesienia: uruchamia zadanie SYSTEM dopiero po nadaniu prawa
+  function Zwykly([string]$polecenie) {
+    $wy = "$T\zwykly_$tag.txt"; Remove-Item $wy, "$wy.kod" -ErrorAction SilentlyContinue
+    $bat = "$T\zwykly_$tag.cmd"; [IO.File]::WriteAllText($bat, "@echo off`r`nwhoami /groups > `"$wy`"`r`n$polecenie >> `"$wy`" 2>&1`r`necho %ERRORLEVEL% > `"$wy.kod`"`r`n", [Text.Encoding]::ASCII)
+    Register-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName 'zwykly' -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument "/c `"$bat`"") -Principal (New-ScheduledTaskPrincipal -UserId $Uzytkownik -LogonType Interactive -RunLevel Limited) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -Force | Out-Null
+    Start-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName 'zwykly'; $do = (Get-Date).AddSeconds(120)
+    while (-not (Test-Path "$wy.kod") -and (Get-Date) -lt $do) { Start-Sleep -Milliseconds 500 }
+    Start-Sleep -Milliseconds 300
+    $script:Wyjscie = Get-Content $wy -Raw; if (Test-Path "$wy.kod") { [int](Get-Content "$wy.kod" -Raw) } else { -1 }
+  }
+  $ur = "`"$cel\uruchom-kopie.bat`" $nazwa"
+  $k = Zwykly "call $ur"
+  Sprawdz 'próba biegnie bez praw administratora' ($script:Wyjscie -match 'S-1-16-8192' -and $script:Wyjscie -notmatch 'S-1-16-12288') $script:Wyjscie
+  Sprawdz "przed nadaniem: zwykły użytkownik nie uruchomi, kod $k" ($k -eq 3) $script:Wyjscie
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa -Uruchamiajacy $Uzytkownik 2>&1 }
+  Sprawdz 'instalacja z -Uruchamiajacy' ($LASTEXITCODE -eq 0 -and $w -match 'Zadanie może uruchamiać') $w
+  $przed = (Stan $f).Start; $k = Zwykly "call $ur"
+  Sprawdz "po nadaniu: zwykły użytkownik uruchamia, kopię robi SYSTEM, kod $k" ($k -eq 0 -and (Stan $f).Start -ne $przed) $script:Wyjscie; $script:Wyjscie -split "`r?`n" | Select-Object -Last 8
+  $k = Zwykly "schtasks /change /tn `"\mssql-kopie\kopia $nazwa`" /tr calc.exe < nul"
+  Sprawdz "treści zadania nie zmieni, kod $k" ($k -gt 0 -and (Get-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName "kopia $nazwa").Actions[0].Execute -match 'cmd\.exe$') $script:Wyjscie
+  $k = Zwykly "type `"$f\KOPIETEST\STAN.json`""; Sprawdz "folderu kopii nie przeczyta, kod $k" ($k -gt 0) $script:Wyjscie
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa 2>&1 }; $k = Zwykly "call $ur"
+  Sprawdz "ponowna instalacja bez parametru zachowuje prawo, kod $k" ($k -eq 0) $script:Wyjscie
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '$Repo\instaluj.ps1' -Konfiguracja $nazwa -Uruchamiajacy ''" 2>&1 }; $k = Zwykly "call $ur"
+  Sprawdz "-Uruchamiajacy '' odbiera prawo, kod $k" ($k -eq 3) "$w $($script:Wyjscie)"
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$cel\sprawdz-prawa.ps1" -Konfiguracja $nazwa 2>&1 }
+  Sprawdz 'sprawdz-prawa po instalacji: kod 0' ($LASTEXITCODE -eq 0) $w
+
   # Baza odtworzona z pliku, w którym SYSTEM nie miał użytkownika
   Nowa-Baza 'tymczasowa'; [void](Sql "EXEC [tymczasowa].sys.sp_executesql @s" @{ s = "DROP USER $(Format-Nazwa $u)" })
   [void](Sql "BACKUP DATABASE [tymczasowa] TO DISK = N'$T\kopie\tym_$tag.bak' WITH INIT, COPY_ONLY")
@@ -73,6 +101,8 @@ try {
   $k = Zadanie "kopia $nazwa"; $s = Stan $f; $m = (@($s.Bazy | Where-Object Baza -eq 'tymczasowa')[0]).Komunikat
   Sprawdz "odtworzona baza bez prawa: kod $k i podpowiedź" ($k -eq 2 -and $m -match 'uprawnienia\.sql') $m
   "   komunikat: $m"
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$cel\sprawdz-prawa.ps1" -Konfiguracja $nazwa 2>&1 }
+  Sprawdz 'sprawdz-prawa wskazuje tę bazę: kod 2' ($LASTEXITCODE -eq 2 -and $w -match 'BRAK  tymczasowa') $w
   [void](Uruchom-Sql "$cel\uprawnienia.sql")
   $k = Zadanie "kopia $nazwa"
   Sprawdz "po ponownym uprawnienia.sql: kod $k" ($k -eq 0)
