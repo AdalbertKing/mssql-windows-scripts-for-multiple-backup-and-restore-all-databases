@@ -19,6 +19,8 @@ Cykliczne kopie wszystkich baz jednej instancji MS SQL: pełne i różnicowe, ze
    ```
 
    Różnicowe co 2 godziny od 10:00 do 20:00: `-Godzina 10:00 -CoIleGodzin 2 -PrzezGodzin 10`.
+   Gdy folder kopii już istnieje i mają do niego dostęp zwykli użytkownicy, instalator odmówi. `-PrawaFolderow Zabezpiecz`
+   ogranicza dostęp do administratorów, SYSTEM i usługi SQL, `Zostaw` nie zmienia niczego.
 3. Administrator SQL uruchamia `C:\Program Files\mssql-kopie\uprawnienia.sql`.
 4. Uruchom zadanie `\mssql-kopie\kopia INSERTGT` w Harmonogramie i sprawdź `STAN.json`.
 
@@ -34,6 +36,9 @@ jego kopia przestawi punkt odniesienia i zamiast różnicowej powstanie pełna z
 | 2 | co najmniej jedna baza bez nowej kopii |
 | 3 | bieg się nie odbył albo został przerwany |
 
+Kod 1 obejmuje też nieudaną planową pełną, gdy w zamian powstała różnicowa. `STAN.json` z `WToku = true` i dawną datą `Start` oznacza
+bieg przerwany z zewnątrz.
+
 Szczegóły: `STAN.json` w folderze kopii, dziennik w `C:\ProgramData\mssql-kopie\dziennik`, Dziennik zdarzeń Windows
 (Aplikacja, źródło `mssql-kopie`, identyfikator 100 + kod).
 
@@ -46,10 +51,12 @@ Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest
 | jedna baza | `<baza>\<data>\restore.sql` |
 | próba obok produkcji | `<baza>\<data>\restore-proba.sql`, powstaje `<baza>_PROBA` |
 | wszystkie bazy | `restoreall.sql`, potem `setrecovery.sql` |
+| serwer postawiony od nowa | po pierwszym biegu `restoreall-brakujace.sql`: bazy, których nie ma, a są ich kopie |
 | inny dzień, nazwa, miejsce | `gensql.ps1`, przykład niżej |
 
 - Inna nazwa bazy w `gensql.ps1` wymaga `-Folder`. Bez niego skrypt odmawia, bo wskazywałby pliki oryginalnej bazy.
-- Gdy baza istnieje, skrypt odmawia. Żeby ją nadpisać, zmień na górze `@nadpisz bit = 0` na `1`.
+- Gdy baza istnieje albo na miejscu leżą jej pliki (np. odłączonej), skrypt odmawia. Żeby nadpisać, zmień na górze `@nadpisz bit = 0` na `1`.
+- Data w `gensql.ps1` tylko w postaci rok-miesiąc-dzień.
 - Inny serwer, inne dyski: wpisz folder w `@folder`. Musi istnieć, a usługa SQL musi mieć tam prawo zapisu.
 - Przy sqlcmd dodaj `-x`. Bez tego nazwa bazy zawierająca `$(...)` byłaby czytana jako zmienna.
 - Baz z nazwą kończącą się na `_PROBA` bieg nie kopiuje. Po próbie usuń taką bazę.
@@ -64,6 +71,8 @@ Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest
 ## Retencja
 
 - Zostaje `Komplety` ostatnich kompletów (pełna i jej różnicowe). Kasowanie dopiero po sprawdzeniu nowej pełnej.
+- Dodatkowo zawsze zostaje historia `HistoriaDni` wstecz. Gdy pełna powstaje co noc (obcy program, `tylko-pelne`, bazy systemowe),
+  oznacza to około 8 pełnych każdej bazy: policz miejsce albo zmniejsz ustawienie.
 - Baza, która zniknęła z serwera, i dawna baza zastąpiona inną o tej samej nazwie: kopie zostają, a bieg podaje gotowe
   polecenie przeniesienia do archiwum.
 - Skrypt kasuje tylko własne pliki. Gdy w folderze kompletu leży coś obcego, folder zostaje.

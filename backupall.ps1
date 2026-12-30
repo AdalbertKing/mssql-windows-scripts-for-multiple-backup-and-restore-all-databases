@@ -3,6 +3,8 @@
 # Kod wyjścia: 0 dobrze, 1 dobrze z ostrzeżeniem, 2 błąd co najmniej jednej bazy, 3 bieg się nie odbył.
 param([Parameter(Mandatory)][string]$Konfiguracja)
 
+# Błąd poza obsługą też znaczy „bieg się nie odbył”; bez tego PowerShell zwróciłby 1, czyli tylko ostrzeżenie
+trap { try { "BLAD: $_" | Out-Host } catch { }; exit 3 }
 . (Join-Path $PSScriptRoot 'wspolne.ps1')
 
 $script:Linie = New-Object Collections.Generic.List[string]
@@ -13,7 +15,11 @@ $script:Bazy = New-Object Collections.Generic.List[object]
 function Write-Dziennik([string]$t, [string]$Poziom = 'INFO') {
   $l = '{0:yyyy-MM-dd HH:mm:ss} {1,-5} {2}' -f (Get-Date), $Poziom, ($t -replace '\r?\n', ' ')
   $script:Linie.Add($l)
-  if ($script:PlikDziennika) { [IO.File]::AppendAllText($script:PlikDziennika, "$l`r`n", $script:Utf8) }
+  # Brak miejsca albo prawa do dziennika nie może zatrzymać kopii
+  if ($script:PlikDziennika) {
+    try { [IO.File]::AppendAllText($script:PlikDziennika, "$l`r`n", $script:Utf8) }
+    catch { $script:PlikDziennika = $null; Add-Ostrzezenie "Dziennik nie jest zapisywany: $($_.Exception.Message)" }
+  }
   Write-Output $l | Out-Host
 }
 function Add-Ostrzezenie([string]$t) { $script:Ostrzezenia.Add($t); Write-Dziennik $t 'UWAGA' }
@@ -30,6 +36,7 @@ function Get-PowodPelnej($Ustawienia, $Baza, $Komplet, [string[]]$Podstawy, [Dat
   # SQL nie zapisuje punktu odniesienia w bazie tylko do odczytu
   if ($Baza.TylkoOdczyt) { return 'baza tylko do odczytu' }
   $p = Get-Pelna $Komplet
+  if ((Get-Lokalnie $p.Start) -gt $Teraz.AddMinutes(5)) { return 'ostatnia pełna ma datę z przyszłości (zegar był przestawiony)' }
   if (@($Podstawy | Where-Object { $_ -eq $p.Guid }).Count -eq 0 -or @($Podstawy | Where-Object { $_ -and $_ -ne $p.Guid }).Count) { return 'OBCA' }
   $dzien = (Get-Lokalnie $p.Start).Date
   if ("$($Teraz.DayOfWeek)" -eq $Ustawienia.PelnaDzien -and $dzien -lt $Teraz.Date) { return 'dzień pełnej' }
@@ -63,11 +70,11 @@ function Get-Rodowod($Komplet, $Opis, $Baza, [string[]]$Podstawy) {
   [guid]::NewGuid().ToString()
 }
 
-function New-Pelna($Polaczenie, $Ust, $Baza, [string]$FolderBazy, $Poprzedni, [string[]]$Podstawy) {
+function New-Pelna($Polaczenie, $Ust, $Baza, [string]$FolderBazy, $Poprzedni, [string[]]$Podstawy, [int]$Nr) {
   $d = Join-Path $FolderBazy (Get-Date -Format 'yyyy-MM-dd_HHmmss')
   if ([IO.Directory]::Exists($d)) { throw "Folder już istnieje: $d" }
   [void][IO.Directory]::CreateDirectory($d)
-  $k = [pscustomobject]@{ Folder = $d; Stan = 'w toku'; Baza = $Baza.Nazwa; Instancja = $Ust.Instancja; Rodowod = ''; Rodzina = ''; Utworzona = $Baza.Utworzona; WersjaSql = ''; Zarchiwizowany = ''; Kopie = @() }
+  $k = [pscustomobject]@{ Folder = $d; Stan = 'w toku'; Baza = $Baza.Nazwa; Instancja = $Ust.Instancja; Rodowod = ''; Rodzina = ''; Utworzona = $Baza.Utworzona; WersjaSql = ''; Zarchiwizowany = ''; Sprawdzono = ''; BladKontroli = ''; Kopie = @() }
   Save-Komplet $k
   try {
     Test-Miejsce $Polaczenie $Baza $d $null $true
@@ -75,12 +82,12 @@ function New-Pelna($Polaczenie, $Ust, $Baza, [string]$FolderBazy, $Poprzedni, [s
   } catch { Remove-Komplet $k; throw }
   $k.Rodowod = Get-Rodowod $Poprzedni $o $Baza $Podstawy
   $k.Rodzina = $o.Rodzina; $k.WersjaSql = $o.WersjaSql; $k.Stan = 'gotowy'
-  $k.Kopie = @(Select-Opis $o)
+  $k.Kopie = @(Select-Opis $o $Nr); $k.Sprawdzono = [DateTime]::UtcNow.ToString('o')
   Save-Komplet $k
   $k
 }
 
-function Select-Opis($o) { [pscustomobject]@{ Plik = $o.Plik; Rodzaj = $o.Rodzaj; Start = $o.Start; Guid = $o.Guid; Podstawa = $o.Podstawa; Rozmiar = $o.Rozmiar; Pliki = $o.Pliki } }
+function Select-Opis($o, [int]$Nr) { [pscustomobject]@{ Nr = $Nr; Plik = $o.Plik; Rodzaj = $o.Rodzaj; Start = $o.Start; Guid = $o.Guid; Podstawa = $o.Podstawa; Rozmiar = $o.Rozmiar; Pliki = $o.Pliki } }
 
 function Write-SkryptyBazy($Ust, $Komplet) {
   $n = "Odtworzenie bazy $(Format-Komentarz $Komplet.Baza) z instancji $($Komplet.Instancja), SQL $($Komplet.WersjaSql)."
@@ -95,7 +102,9 @@ function Backup-Baza($Polaczenie, $Ust, $Baza, [string]$FolderBazy) {
   $wszystkie = @(Get-Komplety $FolderBazy | Where-Object { $_.Baza -ceq $Baza.Nazwa })
   # Resztki przerwanego biegu; blokada gwarantuje, że nikt ich teraz nie pisze
   foreach ($r in @($wszystkie | Where-Object Stan -ne 'gotowy')) { Write-Dziennik "$($Baza.Nazwa): sprzątam przerwany bieg $($r.Folder)"; Remove-Komplet $r }
-  $dobre = @($wszystkie | Where-Object Dobry | Sort-Object { (Get-Pelna $_).Start })
+  $dobre = @($wszystkie | Where-Object Dobry | Sort-Object { Get-Kolejnosc $_ })
+  $nr = 1 + [int](@($wszystkie | ForEach-Object { $_.Kopie } | ForEach-Object { $_.Nr }) | Measure-Object -Maximum).Maximum
+  foreach ($z in $wszystkie) { if ($z.Brakuje.Count) { Add-Ostrzezenie "$($Baza.Nazwa): zniknęły albo zmieniły rozmiar pliki kopii w $($z.Folder): $($z.Brakuje -join ', ')" } }
   foreach ($z in @($wszystkie | Where-Object { $_.Stan -eq 'gotowy' -and -not $_.Dobry })) { Add-Ostrzezenie "$($Baza.Nazwa): komplet bez dobrej pełnej kopii, sprawdź: $($z.Folder)" }
   $ost = if ($dobre.Count) { $dobre[-1] } else { $null }
   if ($ost) { foreach ($t in [IO.Directory]::GetFiles($ost.Folder, '*.tmp')) { [IO.File]::Delete($t) } }
@@ -107,7 +116,27 @@ function Backup-Baza($Polaczenie, $Ust, $Baza, [string]$FolderBazy) {
     Add-Ostrzezenie "$($Baza.Nazwa): $powod; robię nową pełną"
   }
 
-  $rodzaj = 'pelna'
+  # Wszystkie różnicowe zależą od pełnej, więc jej plik jest sprawdzany ponownie
+  $zla = $null
+  if (-not $powod -and [int]$Ust.KontrolaPelnejDni -gt 0) {
+    $wiek = if ($ost.Sprawdzono) { ((Get-Date).Date - (Get-Lokalnie $ost.Sprawdzono).Date).Days } else { 99999 }
+    if ($wiek -ge [int]$Ust.KontrolaPelnejDni -or $wiek -lt 0) {
+      try {
+        [void](Invoke-Sql $Polaczenie 'RESTORE VERIFYONLY FROM DISK = @p WITH CHECKSUM' @{ p = (Join-Path $ost.Folder (Get-Pelna $ost).Plik) })
+        $ost.Sprawdzono = [DateTime]::UtcNow.ToString('o')
+      } catch {
+        $powod = 'pełna z ostatniego kompletu nie przeszła kontroli'; $zla = Get-BladSql $_
+        Add-Ostrzezenie "$($Baza.Nazwa): $powod ($zla); robię nową pełną. Zły komplet: $($ost.Folder)"
+      }
+    }
+  }
+
+  $rodzaj = 'pelna'; $nowy = $null
+  # Planowa pełna może się nie udać (np. brak miejsca). Wtedy lepsza jest różnicowa do starej pełnej niż nic.
+  if ($powod -match '^(dzień pełnej|pełna starsza)') {
+    try { $nowy = New-Pelna $Polaczenie $Ust $Baza $FolderBazy $ost $podstawy $nr }
+    catch { Add-Ostrzezenie "$($Baza.Nazwa): pełna się nie udała ($(Get-BladSql $_)); robię różnicową do poprzedniej pełnej"; $powod = '' }
+  }
   if (-not $powod) {
     Test-Miejsce $Polaczenie $Baza $ost.Folder $ost $false
     $plik = Join-Path $ost.Folder ('roznicowa_{0}.bak' -f (Get-Date -Format 'yyyy-MM-dd_HHmmss'))
@@ -118,9 +147,10 @@ function Backup-Baza($Polaczenie, $Ust, $Baza, [string]$FolderBazy) {
     } else {
       $rodzaj = 'roznicowa'
       $usun = @()
-      $ost.Kopie = @($ost.Kopie) + @(Select-Opis $o)
+      $ost.Kopie = @($ost.Kopie) + @(Select-Opis $o $nr)
+      $ost.Zarchiwizowany = ''   # w archiwum nie ma jeszcze tej różnicowej
       if ([int]$Ust.Roznicowe -gt 0) {
-        $usun = @($ost.Kopie | Where-Object Rodzaj -eq 'roznicowa' | Sort-Object Start -Descending | Select-Object -Skip ([int]$Ust.Roznicowe))
+        $usun = @($ost.Kopie | Where-Object Rodzaj -eq 'roznicowa' | Sort-Object Nr, Start -Descending | Select-Object -Skip ([int]$Ust.Roznicowe))
         $ost.Kopie = @($ost.Kopie | Where-Object { $_.Plik -notin @($usun | ForEach-Object { $_.Plik }) })
       }
       Save-Komplet $ost
@@ -130,13 +160,18 @@ function Backup-Baza($Polaczenie, $Ust, $Baza, [string]$FolderBazy) {
     }
   }
   if ($rodzaj -eq 'pelna') {
-    $nowy = New-Pelna $Polaczenie $Ust $Baza $FolderBazy $ost $podstawy
+    if (-not $nowy) { $nowy = New-Pelna $Polaczenie $Ust $Baza $FolderBazy $ost $podstawy $nr }
+    if ($zla) { $ost.BladKontroli = $zla; Save-Komplet $ost; $dobre = @($dobre | Where-Object { $_.Folder -ne $ost.Folder }) }
     $rozmiar = (Get-Pelna $nowy).Rozmiar
     Write-SkryptyBazy $Ust $nowy
     # Retencja: tylko komplety tej samej bazy, nie innej o tej samej nazwie
-    foreach ($s in @($dobre | Where-Object { $_.Rodowod -eq $nowy.Rodowod } | Sort-Object { (Get-Pelna $_).Start } -Descending | Select-Object -Skip ([int]$Ust.Komplety - 1))) {
-      Write-Dziennik "$($Baza.Nazwa): retencja kasuje $($s.Folder)"
-      Remove-Komplet $s
+    # Komplet znika, gdy jest dość nowszych i gdy następny po nim sam sięga HistoriaDni wstecz. Inaczej pełna co noc
+    # (obcy program, tryb tylko-pelne) skróciłaby historię do dwóch nocy.
+    $rzad = @($nowy) + @($dobre | Where-Object { $_.Rodowod -eq $nowy.Rodowod } | Sort-Object { Get-Kolejnosc $_ } -Descending)
+    for ($i = [int]$Ust.Komplety; $i -lt $rzad.Count; $i++) {
+      if (((Get-Date).Date - (Get-Lokalnie (Get-Pelna $rzad[$i - 1]).Start).Date).Days -lt [int]$Ust.HistoriaDni) { continue }
+      Write-Dziennik "$($Baza.Nazwa): retencja kasuje $($rzad[$i].Folder)"
+      Remove-Komplet $rzad[$i]
     }
   }
   foreach ($g in @($dobre | Where-Object { $_.Rodowod -ne $nowy.Rodowod } | Group-Object Rodowod)) { Add-DoArchiwum $Ust $g.Group 'inna baza o tej samej nazwie' }
@@ -146,10 +181,14 @@ function Backup-Baza($Polaczenie, $Ust, $Baza, [string]$FolderBazy) {
 }
 
 function Add-DoArchiwum($Ust, $Komplety, [string]$Powod) {
-  $n = @($Komplety | Sort-Object { (Get-Pelna $_).Start })[-1]
-  if (@($Komplety | Where-Object Zarchiwizowany).Count) { Write-Dziennik "$($n.Baza): $Powod, jest już w archiwum; komplety można usunąć ręcznie: $(Split-Path $n.Folder)"; return }
-  $p = $n.Folder.Replace("'", "''")
-  Add-Ostrzezenie "$($n.Baza): $Powod. Kopie zostają. Do archiwum: archiwum.ps1 -Konfiguracja $Konfiguracja -DodajKomplet '$p'"
+  $n = @($Komplety | Sort-Object { Get-Kolejnosc $_ })[-1]
+  if ($n.Zarchiwizowany) { Write-Dziennik "$($n.Baza): $Powod, jest już w archiwum; komplety można usunąć ręcznie: $(Split-Path $n.Folder)"; return }
+  Add-Ostrzezenie "$($n.Baza): $Powod. Kopie zostają. Do archiwum: archiwum.ps1 -Konfiguracja $(Format-TekstPs $Konfiguracja) -DodajKomplet $(Format-TekstPs $n.Folder)"
+}
+
+function Write-Stan([int]$Kod, [bool]$WToku) {
+  Write-Json (Join-Path $folder 'STAN.json') ([ordered]@{ Instancja = $ust.Instancja; Start = $start.ToUniversalTime().ToString('o'); Koniec = $(if ($WToku) { '' } else { [DateTime]::UtcNow.ToString('o') }); WToku = $WToku; Kod = $Kod
+      Ostrzezenia = $script:Ostrzezenia.ToArray(); Bazy = $script:Bazy.ToArray(); Dziennik = $script:PlikDziennika })
 }
 
 $kod = 3; $blokada = $null; $pol = $null; $folder = $null; $ust = $null
@@ -157,13 +196,14 @@ $start = Get-Date
 try {
   $ust = Read-Konfiguracja $Konfiguracja
   $inst = Get-NazwaInstancji $ust.Instancja
-  [void][IO.Directory]::CreateDirectory($ust.Dziennik)
-  $script:PlikDziennika = Join-Path $ust.Dziennik ('{0}_{1:yyyy-MM-dd_HHmmss}_{2}.log' -f $inst, $start, $PID)
+  try { [void][IO.Directory]::CreateDirectory($ust.Dziennik); $script:PlikDziennika = Join-Path $ust.Dziennik ('{0}_{1:yyyy-MM-dd_HHmmss}_{2}.log' -f $inst, $start, $PID) }
+  catch { Add-Ostrzezenie "Dziennik nie jest zapisywany: $($_.Exception.Message)" }
   Write-Dziennik "Start: $($ust.Instancja), tryb $($ust.Tryb), konto $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
   $f = Join-Path $ust.FolderKopii $inst
   [void][IO.Directory]::CreateDirectory($f)
   $blokada = Open-Blokada $f
   $folder = $f
+  Write-Stan 3 $true   # gdy bieg zostanie zabity, nie zostanie po nim wczorajsze „dobrze”
 
   $pol = Connect-Sql $ust.Instancja
   if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { $script:Ogranicz = $true; Limit-Sesja $pol }
@@ -179,7 +219,10 @@ try {
   foreach ($b in $lista) {
     if ($b.Systemowa -and ($b.Nazwa -eq 'model' -or -not $ust.BazySystemowe)) { continue }
     if ($ust.Pomin -contains $b.Nazwa) { Add-Wynik $b.Nazwa 'POMINIETA' '' 'ustawienie Pomin'; Write-Dziennik "$($b.Nazwa): pominięta (ustawienie Pomin)"; continue }
-    if ($b.Nazwa -like '*_PROBA') { Add-Wynik $b.Nazwa 'POMINIETA' '' 'próba odtworzenia'; Write-Dziennik "$($b.Nazwa): pominięta (próba odtworzenia, nazwa kończy się na _PROBA)"; continue }
+    if ($b.Nazwa -like '*_PROBA') { Add-Wynik $b.Nazwa 'POMINIETA' '' 'próba odtworzenia'
+      # Prawdziwa baza o takiej nazwie nie może zostać po cichu bez kopii
+      if (@($mapa.Keys | ForEach-Object { Get-NazwaProby $_ }) -notcontains $b.Nazwa) { Add-Ostrzezenie "$($b.Nazwa): bez kopii, bo nazwa kończy się na _PROBA, a bazy bez tej końcówki nie ma. Usuń próbę albo zmień nazwę"; continue }
+      Write-Dziennik "$($b.Nazwa): pominięta (próba odtworzenia, nazwa kończy się na _PROBA)"; continue }
     if ($b.Stan -eq 'OFFLINE') { Add-Wynik $b.Nazwa 'POMINIETA' '' 'OFFLINE'; Add-Ostrzezenie "$($b.Nazwa): OFFLINE, bez kopii"; continue }
     if ($b.Stan -ne 'ONLINE' -or $b.Standby) {
       $t = if ($b.Standby) { 'STANDBY' } else { $b.Stan }
@@ -198,25 +241,32 @@ try {
   }
 
   # Komplety baz, których nie ma już na serwerze, oraz skrypty zbiorcze
-  $poz = @(); $bez = @()
+  $poz = @(); $bez = @(); $brak = @()
   foreach ($d in [IO.Directory]::GetDirectories($folder)) {
     foreach ($g in @(Get-Komplety $d | Where-Object Dobry | Group-Object Baza -CaseSensitive)) {
-      if (-not $mapa.ContainsKey($g.Name)) { foreach ($r in @($g.Group | Group-Object Rodowod)) { Add-DoArchiwum $ust $r.Group 'nie ma jej już na serwerze' } }
+      if (-not $mapa.ContainsKey($g.Name)) { $brak += Get-Pozycja @($g.Group | Sort-Object { Get-Kolejnosc $_ })[-1] $g.Name; foreach ($r in @($g.Group | Group-Object Rodowod)) { Add-DoArchiwum $ust $r.Group 'nie ma jej już na serwerze' } }
     }
   }
   foreach ($b in $lista) {
     if ($b.Systemowa -or $b.Nazwa -like '*_PROBA') { continue }
-    $k = @(Get-Komplety (Join-Path $folder $mapa[$b.Nazwa]) | Where-Object { $_.Dobry -and $_.Baza -ceq $b.Nazwa } | Sort-Object { (Get-Pelna $_).Start })
+    $k = @(Get-Komplety (Join-Path $folder $mapa[$b.Nazwa]) | Where-Object { $_.Dobry -and $_.Baza -ceq $b.Nazwa } | Sort-Object { Get-Kolejnosc $_ })
     if ($k.Count) { $poz += Get-Pozycja $k[-1] $b.Nazwa } else { $bez += (Format-Komentarz $b.Nazwa) }
   }
   $n = "Odtworzenie wszystkich baz uzytkownika instancji $($ust.Instancja), SQL $($s.w). Wygenerowano $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss').`nKrok 1 z 2. Krok 2: setrecovery.sql."
   if ($bez.Count) { $n += "`nBAZY BEZ KOPII: " + ($bez -join ', ') }
+  # Serwer postawiony od nowa nie ma jeszcze baz: skrypt zbiorczy byłby pusty, więc brakujące mają własny
+  $sb = Join-Path $folder 'restoreall-brakujace.sql'
+  if ($brak.Count) {
+    $n += "`nBAZY, KTORYCH NIE MA NA SERWERZE, A SA ICH KOPIE: osobny skrypt restoreall-brakujace.sql"
+    Write-Sql $sb (Get-SkryptRestore $brak "Odtworzenie baz, ktorych nie ma na serwerze $($ust.Instancja), a sa ich kopie. Jeden krok, bez setrecovery.sql.`nBaza usunieta celowo tez tu jest: skasuj jej blok." '' $true)
+  } elseif ([IO.File]::Exists($sb)) { [IO.File]::Delete($sb) }
   Write-Sql (Join-Path $folder 'restoreall.sql') (Get-SkryptRestore $poz $n '' $false)
   Write-Sql (Join-Path $folder 'setrecovery.sql') (Get-SkryptSetRecovery @($poz | ForEach-Object { $_.Cel }))
 
-  foreach ($x in [IO.Directory]::GetFiles($ust.Dziennik, "${inst}_*.log")) {
+  foreach ($x in $script:Nieczytelne) { Add-Ostrzezenie "Nieczytelny komplet.json, komplet pominięty, sprawdź ręcznie: $x" }
+  if ($script:PlikDziennika) { foreach ($x in [IO.Directory]::GetFiles($ust.Dziennik, "${inst}_*.log")) {
     if ([IO.Path]::GetFileName($x) -match '_\d{4}-\d\d-\d\d_\d{6}_\d+\.log$' -and [IO.File]::GetLastWriteTime($x) -lt $start.AddDays(-[int]$ust.DziennikDni)) { [IO.File]::Delete($x) }
-  }
+  } }
   $kod = if (@($script:Bazy | Where-Object { $_.Wynik -eq 'BLAD' }).Count) { 2 } elseif ($script:Ostrzezenia.Count) { 1 } else { 0 }
 } catch {
   $kod = 3
@@ -230,7 +280,7 @@ $podsumowanie = "Koniec, kod $kod. Kopie: $ok, błędy: $zle, ostrzeżenia: $($s
 Write-Dziennik $podsumowanie $(if ($kod -ge 2) { 'BLAD' } elseif ($kod) { 'UWAGA' } else { 'INFO' })
 if ($blokada) {
   try {
-    Write-Json (Join-Path $folder 'STAN.json') ([ordered]@{ Instancja = $ust.Instancja; Start = $start.ToUniversalTime().ToString('o'); Koniec = [DateTime]::UtcNow.ToString('o'); Kod = $kod; Ostrzezenia = $script:Ostrzezenia.ToArray(); Bazy = $script:Bazy.ToArray(); Dziennik = $script:PlikDziennika })
+    Write-Stan $kod $false
   } catch { Write-Dziennik "Nie zapisano STAN.json: $($_.Exception.Message)" 'BLAD'; $kod = [Math]::Max($kod, 2) }
   $blokada.Dispose()
 }

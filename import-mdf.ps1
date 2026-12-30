@@ -43,10 +43,22 @@ foreach ($m in [IO.Directory]::GetFiles($Zrodlo, '*.mdf') | Sort-Object) {
       try { $s1 = (Copy-ZSuma $we $wy).Suma } finally { $wy.Dispose(); $we.Dispose() }
       if ((Get-SumaPliku $c) -ne $s1) { throw "Kopia pliku różni się od źródła: $z" }
     }
+    # Baza z większą liczbą plików: SQL otworzyłby brakujące w ich oryginalnym miejscu, zmienił je, a DROP by je skasował.
+    # Lista plików jest czytana z kopii mdf, bez podłączania.
+    $wBazie = @(Invoke-Sql $pol "DBCC CHECKPRIMARYFILE ($(Format-Tekst $kopie[0]), 3) WITH NO_INFOMSGS")
+    $sciezki = @($wBazie | ForEach-Object { ([string]$_.filename).Trim() })
+    if ($wBazie.Count -gt 2) { throw "Baza ma $($wBazie.Count) pliki, import obsługuje mdf i jeden dziennik: $($sciezki -join ', ')" }
+    if (-not $ldf.Count) { foreach ($s in $sciezki) { if ($s -match '\.ldf$' -and [IO.File]::Exists($s)) { throw "Brak kopii dziennika, a pod oryginalną ścieżką leży plik $s. Skopiuj go do źródła." } } }
     # Data danych: ostatnia zmiana pliku mdf w źródle
     $dane = [IO.File]::GetLastWriteTimeUtc($m).ToString('o')
     $pliki = @($kopie | ForEach-Object { "(FILENAME = $(Format-Tekst $_))" }) -join ', '
     [void](Invoke-Sql $pol "CREATE DATABASE $(Format-Nazwa $tym) ON $pliki FOR ATTACH")
+    $poza = @(Invoke-Sql $pol 'SELECT physical_name AS p FROM sys.master_files WHERE database_id = DB_ID(@b)' @{ b = $tym } | ForEach-Object { [string]$_.p } | Where-Object { -not $_.StartsWith("$f\", [StringComparison]::OrdinalIgnoreCase) })
+    if ($poza.Count) {
+      # Odłączenie, nigdy DROP: te pliki nie są kopią
+      [void](Invoke-Sql $pol 'EXEC sys.sp_detach_db @b' @{ b = $tym })
+      throw "SQL otworzył pliki spoza folderu roboczego, baza odłączona: $($poza -join ', ')"
+    }
     [void](Invoke-Sql $pol "DBCC CHECKDB ($(Format-Tekst $tym)) WITH NO_INFOMSGS")
     $w = Add-DoArchiwumZBazy $pol $ust $tym $Firma "import: $m" $dane $n
     $wynik.folder = $w.Folder
@@ -62,8 +74,8 @@ foreach ($m in [IO.Directory]::GetFiles($Zrodlo, '*.mdf') | Sort-Object) {
   "$($wynik.wynik) $n $($wynik.komunikat)"
 }
 $pol.Dispose()
-Write-Spis $ust
+$braki = @(Write-Spis $ust); $braki
 Write-Plik $Raport (($wyniki | ConvertTo-Csv -NoTypeInformation -Delimiter ';') -join "`r`n")
 $zle = @($wyniki | Where-Object wynik -eq 'BLAD').Count
 "Zaliczone: $(@($wyniki | Where-Object wynik -eq 'ZALICZONA').Count), błędy: $zle. Raport: $Raport"
-exit $(if ($zle) { 2 } else { 0 })
+exit $(if ($zle -or $braki.Count) { 2 } else { 0 })

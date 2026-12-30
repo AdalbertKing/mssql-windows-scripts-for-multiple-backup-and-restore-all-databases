@@ -73,13 +73,22 @@ function New-MiejsceArchiwum([string]$Folder) {
   "Założone: $Folder$uwaga"
 }
 
+# Uszkodzony wpis nie zatrzymuje kontroli pozostałych: trafia na listę, którą zgłasza Write-Spis
+$script:ZleWpisy = New-Object Collections.Generic.List[string]
 function Get-WpisyArchiwum([string]$Archiwum) {
   foreach ($b in [IO.Directory]::GetDirectories($Archiwum)) {
     foreach ($d in [IO.Directory]::GetDirectories($b)) {
       if ($d.EndsWith(".w-toku")) { continue }   # przerwany zapis
       $j = Join-Path $d 'kopia.json'
       if (-not [IO.File]::Exists($j)) { continue }
-      $w = Read-Json $j; $w | Add-Member Folder $d -Force; $w.Kopie = @($w.Kopie); $w
+      try {
+        $w = Read-Json $j; $w | Add-Member Folder $d -Force; $w.Kopie = @($w.Kopie)
+        if (-not $w.Kopie.Count) { throw 'brak listy kopii' }
+        # Nazwa z json nie może wyprowadzić poza folder: dysk archiwum bywa przenoszony między komputerami
+        foreach ($k in $w.Kopie) { if ($k.Plik -notmatch '^\d+_(pelna|roznicowa)\.bak$') { throw "nazwa pliku $($k.Plik)" } }
+        [void](Get-Lokalnie $w.Dane)
+      } catch { if (-not $script:ZleWpisy.Contains($d)) { $script:ZleWpisy.Add($d) }; continue }
+      $w
     }
   }
 }
@@ -94,13 +103,21 @@ function Save-Wpis($Ust, $Wpis) {
   }
 }
 
+# Zapisuje spis i zwraca listę braków: wpisy uszkodzone oraz te z poprzedniego spisu, których już nie ma w archiwum.
+# Brakujący wiersz zostaje w spisie z dopiskiem BRAK, dopóki nie usunie go człowiek.
 function Write-Spis($Ust) {
+  $plik = Join-Path $Ust.Archiwum 'spis.csv'; $braki = @()
+  $dawny = @(if ([IO.File]::Exists($plik)) { ConvertFrom-Csv ([IO.File]::ReadAllText($plik)) -Delimiter ';' })
   $w = @(Get-WpisyArchiwum $Ust.Archiwum | Sort-Object Baza, Dane | ForEach-Object {
       [pscustomobject][ordered]@{ firma = $_.Firma; baza = $_.Baza; dane_z = (Get-Lokalnie $_.Dane).ToString('yyyy-MM-dd HH:mm:ss'); wersja_sql = $_.WersjaSql; rozmiar_zip = $_.Rozmiar
         sha256_zip = $_.Sha256; sprawdzono = $_.Sprawdzono; proba = $_.Proba; zrodlo = $_.Zrodlo; folder = $_.Folder.Substring($Ust.Archiwum.Length + 1) } })
+  $sa = @($w | ForEach-Object { $_.folder })
+  foreach ($x in $dawny) { if ($x.folder -and $x.folder -notin $sa) { $x.sprawdzono = 'BRAK'; $w += $x; $braki += "W archiwum brakuje wpisu ze spisu: $($x.baza), $($x.folder)" } }
+  foreach ($x in $script:ZleWpisy) { $braki += "Nieczytelny kopia.json: $x" }
+  $braki
   if (-not $w.Count) { return }
   $t = ($w | ConvertTo-Csv -NoTypeInformation -Delimiter ';') -join "`r`n"
-  Write-Plik (Join-Path $Ust.Archiwum 'spis.csv') $t
+  Write-Plik $plik $t
   if ($Ust.ArchiwumDrugie -and [IO.Directory]::Exists($Ust.ArchiwumDrugie)) { Write-Plik (Join-Path $Ust.ArchiwumDrugie 'spis.csv') $t }
 }
 

@@ -25,8 +25,21 @@ try {
   $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa 2>&1 }
   Sprawdz 'instalacja bez pliku ustawień mówi, co zrobić' ($LASTEXITCODE -ne 0 -and $w -match 'Najpierw') $w
   Copy-Item $p "$ustF\$nazwa.psd1"
-  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa -Godzina 10:00 -CoIleGodzin 2 -PrzezGodzin 10 2>&1 }
+  # Folder prób otwarty dla wszystkich: domyślnie odmowa, z Zabezpiecz prawa zawężone
+  $szeroki = "$T\szeroki_$tag"; [void][IO.Directory]::CreateDirectory($szeroki); & icacls.exe $szeroki /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+  [IO.File]::WriteAllText("$szeroki\jest.txt", 'x'); $ps = "$ustF\$nazwa.psd1"
+  $tresc = [IO.File]::ReadAllText($ps); if (-not $tresc.Contains("$T\proba")) { throw 'brak FolderProby w ustawieniach testu' }
+  [IO.File]::WriteAllText($ps, $tresc.Replace("$T\proba", $szeroki), (New-Object Text.UTF8Encoding $true))
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa 2>&1 }
+  Sprawdz 'folder dostępny dla wszystkich: odmowa, bez zadania' ($LASTEXITCODE -ne 0 -and $w -match 'PrawaFolderow' -and -not (Get-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName "kopia $nazwa" -ErrorAction SilentlyContinue)) $w
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa -Godzina 10:00 -CoIleGodzin 2 -PrzezGodzin 10 -PrawaFolderow Zabezpiecz 2>&1 }
   Sprawdz 'instalacja' ($LASTEXITCODE -eq 0) $w
+  $sid = { param($x) (Get-Acl $x).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } }
+  Sprawdz 'Zabezpiecz: zwykli użytkownicy bez dostępu, także do plików w środku' (@(& $sid $szeroki; & $sid "$szeroki\jest.txt") -notcontains 'S-1-5-32-545' -and @(& $sid $szeroki) -notcontains 'S-1-5-11')
+  $g = (Get-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName "kopia $nazwa").Triggers[0]
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa 2>&1 }; $kod = $LASTEXITCODE
+  $h = (Get-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName "kopia $nazwa").Triggers[0]
+  Sprawdz 'ponowna instalacja bez godzin nie zmienia harmonogramu' ($kod -eq 0 -and $h.StartBoundary -eq $g.StartBoundary -and $h.Repetition.Interval -eq 'PT2H') "$w $($h.StartBoundary) $($h.Repetition.Interval)"
 
   function Zadanie([string]$n) {
     $przed = (Get-ScheduledTaskInfo -TaskPath '\mssql-kopie\' -TaskName $n).LastRunTime

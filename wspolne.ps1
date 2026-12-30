@@ -13,7 +13,7 @@ function Read-Konfiguracja([string]$Nazwa) {
   if (-not (Test-Path -LiteralPath $plik)) { throw "Brak pliku konfiguracji: $plik" }
   $k = @{
     Instancja = ''; FolderKopii = ''; FolderProby = ''; Archiwum = ''; ArchiwumDrugie = ''
-    Tryb = 'pelne-i-roznicowe'; PelnaDzien = 'Sunday'; PelnaMaxDni = 7; Komplety = 2; Roznicowe = 0
+    Tryb = 'pelne-i-roznicowe'; PelnaDzien = 'Sunday'; PelnaMaxDni = 7; Komplety = 2; HistoriaDni = 7; Roznicowe = 0; KontrolaPelnejDni = 1
     Pomin = @(); BazySystemowe = $true; Dziennik = (Join-Path $script:FolderUstawien 'dziennik'); DziennikDni = 90
   }
   $z = Import-PowerShellDataFile -LiteralPath $plik
@@ -26,7 +26,7 @@ function Read-Konfiguracja([string]$Nazwa) {
   if ($k.PelnaDzien -notin [Enum]::GetNames([DayOfWeek])) { throw "PelnaDzien: angielska nazwa dnia, jest '$($k.PelnaDzien)'" }
   if ([int]$k.Komplety -lt 1) { throw 'Komplety: co najmniej 1' }
   if ([int]$k.PelnaMaxDni -lt 1) { throw 'PelnaMaxDni: co najmniej 1' }
-  if ([int]$k.Roznicowe -lt 0) { throw 'Roznicowe: 0 albo więcej' }
+  foreach ($n in 'Roznicowe','HistoriaDni','KontrolaPelnejDni') { if ([int]$k[$n] -lt 0) { throw "${n}: 0 albo więcej" } }
   foreach ($n in 'FolderKopii','FolderProby','Archiwum','ArchiwumDrugie') {
     if ($k[$n]) {
       if (-not [IO.Path]::IsPathRooted($k[$n])) { throw "${n}: wymagana pełna ścieżka" }
@@ -91,6 +91,8 @@ function Get-BladSql($Blad) {
 
 function Format-Nazwa([string]$n) { '[' + $n.Replace(']', ']]') + ']' }
 function Format-Tekst([string]$t) { "N'" + $t.Replace("'", "''") + "'" }
+# Tekst do polecenia PowerShell pokazywanego człowiekowi. PowerShell traktuje jak apostrof także znaki typograficzne.
+function Format-TekstPs([string]$t) { "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($t) + "'" }
 
 # ---------- nazwy folderów ----------
 
@@ -108,7 +110,7 @@ function Get-NazwaFolderu([string]$Baza) {
   $n = $s.ToString()
   if ($n -match '[. ]$') { $n = $n.Substring(0, $n.Length - 1) + ('%{0:X2}' -f [int]$n[$n.Length - 1]) }
   if ($n -match '^ ') { $n = '%20' + $n.Substring(1) }
-  if ($n -match '^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)' -or $n -in 'restoreall.sql','setrecovery.sql','STAN.json','spis.csv','.blokada') {
+  if ($n -match '^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)' -or $n -in 'restoreall.sql','restoreall-brakujace.sql','setrecovery.sql','STAN.json','spis.csv','.blokada') {
     $n = ('%{0:X2}' -f [int]$n[0]) + $n.Substring(1)
   }
   if ($n.Length -gt 80) { $n = $n.Substring(0, 70).TrimEnd(' ', '.') + '~' + (Get-Skrot $Baza) }
@@ -128,7 +130,13 @@ function Get-MapaFolderow([string[]]$Bazy) {
 
 function Write-Plik([string]$Sciezka, [string]$Tekst, $Kodowanie = $script:Utf8) {
   $t = "$Sciezka.nowy"
-  [IO.File]::WriteAllText($t, $Tekst, $Kodowanie)
+  # Zapis aż na dysk przed podmianą: po zaniku zasilania zostaje stary albo nowy plik, nie pusty
+  $s = New-Object IO.FileStream($t, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+  try {
+    $b = $Kodowanie.GetPreamble(); $s.Write($b, 0, $b.Length)
+    $b = $Kodowanie.GetBytes($Tekst); $s.Write($b, 0, $b.Length)
+    $s.Flush($true)
+  } finally { $s.Dispose() }
   if ([IO.File]::Exists($Sciezka)) { [IO.File]::Replace($t, $Sciezka, [NullString]::Value) } else { [IO.File]::Move($t, $Sciezka) }
 }
 function Write-Json([string]$Sciezka, $Dane) { Write-Plik $Sciezka (ConvertTo-Json -InputObject $Dane -Depth 6) }
@@ -196,19 +204,33 @@ function Get-OpisKopii($Polaczenie, [string]$Plik) {
 
 # ---------- komplety (pełna i jej różnicowe) ----------
 
+# Uszkodzony komplet.json nie przerywa biegu: komplet jest pomijany i trafia na tę listę, żeby go zgłosić.
+$script:Nieczytelne = New-Object Collections.Generic.List[string]
 function Get-Komplety([string]$FolderBazy) {
   if (-not [IO.Directory]::Exists($FolderBazy)) { return }
   foreach ($d in [IO.Directory]::GetDirectories($FolderBazy)) {
     $j = Join-Path $d 'komplet.json'
     if (-not [IO.File]::Exists($j)) { continue }
-    $k = Read-Json $j
+    try {
+      $k = Read-Json $j
+      foreach ($n in 'Stan','Baza','Rodowod','Zarchiwizowany') { if ($k.$n -isnot [string]) { throw "pole $n" } }
+      $k.Kopie = @($k.Kopie)
+      foreach ($c in $k.Kopie) {
+        # Nazwa pliku z json nie może wyprowadzić poza folder kompletu
+        if ($c.Plik -notmatch '^(pelna|roznicowa_[\d_-]+)\.bak$') { throw "nazwa pliku $($c.Plik)" }
+        if (-not $c.PSObject.Properties['Nr']) { $c | Add-Member Nr 0 }
+      }
+      foreach ($n in 'Rodzina','Utworzona','Sprawdzono','BladKontroli') { if (-not $k.PSObject.Properties[$n]) { $k | Add-Member $n '' } }
+    } catch { if (-not $script:Nieczytelne.Contains($d)) { $script:Nieczytelne.Add($d) }; continue }
     $k | Add-Member Folder $d -Force
-    $k.Kopie = @($k.Kopie)
-    # Gotowy, gdy pełna istnieje i ma zapisany rozmiar
-    $dobry = $k.Stan -eq 'gotowy'
-    if ($dobry) {
-      $k.Kopie = @($k.Kopie | Where-Object { $i = [IO.FileInfo](Join-Path $d $_.Plik); $i.Exists -and $i.Length -eq $_.Rozmiar })
-      $dobry = @($k.Kopie | Where-Object Rodzaj -eq 'pelna').Count -eq 1
+    $k | Add-Member Brakuje @() -Force
+    # Gotowy, gdy pełna istnieje, ma zapisany rozmiar i nie oblała późniejszej kontroli
+    $dobry = $k.Stan -eq 'gotowy' -and -not $k.BladKontroli
+    if ($k.Stan -eq 'gotowy') {
+      $sa = @($k.Kopie | Where-Object { $i = [IO.FileInfo](Join-Path $d $_.Plik); $i.Exists -and $i.Length -eq $_.Rozmiar })
+      $k.Brakuje = @($k.Kopie | Where-Object { $_.Plik -notin @($sa | ForEach-Object { $_.Plik }) } | ForEach-Object { $_.Plik })
+      $k.Kopie = $sa
+      if (@($sa | Where-Object Rodzaj -eq 'pelna').Count -ne 1) { $dobry = $false }
     }
     $k | Add-Member Dobry $dobry -Force
     $k
@@ -216,20 +238,24 @@ function Get-Komplety([string]$FolderBazy) {
 }
 
 function Save-Komplet($Komplet) {
-  Write-Json (Join-Path $Komplet.Folder 'komplet.json') ($Komplet | Select-Object * -ExcludeProperty Folder, Dobry)
+  Write-Json (Join-Path $Komplet.Folder 'komplet.json') ($Komplet | Select-Object * -ExcludeProperty Folder, Dobry, Brakuje)
 }
 
+# Kolejność kopii wyznacza numer, nie zegar: zegar serwera można cofnąć
+function Get-Kolejnosc($Komplet) { $p = Get-Pelna $Komplet; '{0:D10}|{1}' -f [int]$p.Nr, $p.Start }
 function Get-Pelna($Komplet) { $Komplet.Kopie | Where-Object Rodzaj -eq 'pelna' | Select-Object -First 1 }
 function Get-Roznicowa($Komplet, [DateTime]$Do = [DateTime]::MaxValue) {
   $g = $Do.ToUniversalTime().ToString('o')
   if ($Do -eq [DateTime]::MaxValue) { $g = '9999' }
-  $Komplet.Kopie | Where-Object { $_.Rodzaj -eq 'roznicowa' -and [string]::CompareOrdinal($_.Start, $g) -le 0 } | Sort-Object Start | Select-Object -Last 1
+  $Komplet.Kopie | Where-Object { $_.Rodzaj -eq 'roznicowa' -and [string]::CompareOrdinal($_.Start, $g) -le 0 } | Sort-Object Nr, Start | Select-Object -Last 1
 }
 
 # Kasuje tylko pliki, które zna. Gdy w folderze leży coś obcego, folder zostaje.
 function Remove-Komplet($Komplet) {
   $d = $Komplet.Folder
   if (-not [IO.File]::Exists((Join-Path $d 'komplet.json'))) { throw "To nie jest komplet kopii: $d" }
+  # Przerwane kasowanie dokończy następny bieg
+  $Komplet.Stan = 'usuwany'; Save-Komplet $Komplet
   foreach ($f in [IO.Directory]::GetFiles($d)) {
     if ([IO.Path]::GetFileName($f) -match '^(pelna\.bak|roznicowa_[\d_-]+\.bak|restore\.sql|restore-proba\.sql)(\.tmp|\.nowy)?$') { [IO.File]::Delete($f) }
   }
@@ -265,10 +291,14 @@ function Get-BlokRestore([string]$Cel, $Kopie, [bool]$Recovery) {
       $m += "    MOVE " + (Format-Tekst $f.Logiczna) + " TO @p$i,"
     }
     $s.Add("  SET @plik = $($k.Wyrazenie);")
-    $s.Add("  RESTORE DATABASE $nz FROM DISK = @plik WITH FILE = 1, CHECKSUM,")
-    foreach ($x in $m) { $s.Add($x) }
-    if ($nr -eq 1) { $s.Add('    REPLACE,') }
-    $s.Add("    NORECOVERY, STATS = 10;")
+    # REPLACE tylko na wyraźne życzenie: bez niego SQL nie nadpisze plików, które leżą na miejscu, np. odłączonej bazy
+    foreach ($wariant in $(if ($nr -eq 1) { 'nadpisz', 'zwykly' } else { 'zwykly' })) {
+      if ($nr -eq 1) { $s.Add($(if ($wariant -eq 'nadpisz') { '  IF @nadpisz = 1' } else { '  ELSE' })) }
+      $s.Add("  RESTORE DATABASE $nz FROM DISK = @plik WITH FILE = 1, CHECKSUM,")
+      foreach ($x in $m) { $s.Add($x) }
+      if ($wariant -eq 'nadpisz') { $s.Add('    REPLACE,') }
+      $s.Add("    NORECOVERY, STATS = 10;")
+    }
     $s.Add("  IF @@ERROR <> 0 SET @blad = 1;"); $s.Add('END')
   }
   if ($Recovery) { $s.Add("IF @blad = 0 BEGIN RESTORE DATABASE $nz WITH RECOVERY; IF @@ERROR <> 0 SET @blad = 1; END") }
@@ -289,7 +319,7 @@ function Get-SkryptRestore($Pozycje, [string]$Naglowek, [string]$Folder, [bool]$
   foreach ($l in $Naglowek -split "`r?`n") { $s.Add('-- ' + $l) }
   $s.Add('-- Uruchamia administrator SQL. Caly plik to jeden wsad: nie dziel go i nie dodawaj GO.')
   $s.Add('SET NOCOUNT ON; SET XACT_ABORT OFF;')
-  $s.Add('DECLARE @nadpisz bit = 0;                -- 1 = nadpisz istniejaca baze')
+  $s.Add('DECLARE @nadpisz bit = 0;                -- 1 = nadpisz istniejaca baze i pliki lezace na jej miejscu')
   $f = if ($Folder) { Format-Tekst $Folder } else { 'NULL' }
   $s.Add("DECLARE @folder nvarchar(260) = $f;    -- folder plikow bazy; NULL = miejsca oryginalne")
   if ($Dodatek) { $s.Add($Dodatek) }

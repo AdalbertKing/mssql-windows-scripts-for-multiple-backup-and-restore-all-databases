@@ -113,7 +113,7 @@ try {
   }
   if ($tryb -in 'Dodaj','Komplet','Uzupelnij') { Update-Drugie }
   if ($usunac -and $kod -lt 2) { Zglos $usunac }
-  Write-Spis $ust }
+  foreach ($x in @(Write-Spis $ust)) { Zglos "BŁĄD: $x" 2 } }
 } catch { Zglos "BŁĄD: $(Get-BladSql $_)" 2 }
 finally { if ($pol) { $pol.Dispose() }; if ($blokada) { $blokada.Dispose() } }
 
