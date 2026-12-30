@@ -15,6 +15,10 @@ try {
   Usun-Bazy
   Nowa-Baza 'przed nadaniem'
   $u = "NT AUTHORITY\SYSTEM"; $u = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-18').Translate([Security.Principal.NTAccount]).Value
+  # Cofnij prawa po poprzednim teście
+  if (@(Sql 'SELECT 1 AS x FROM sys.server_principals WHERE name = @u' @{ u = $u }).Count) { [void](Sql "REVOKE CREATE ANY DATABASE FROM $(Format-Nazwa $u)") }
+  foreach ($b in 'model','master','msdb') { [void](Sql "EXEC $b.sys.sp_executesql N'IF USER_ID(@u) IS NOT NULL EXEC(''DROP USER [''+@u+'']'')', N'@u sysname', @u" @{ u = $u }) }
+  [void](Sql 'DROP DATABASE [przed nadaniem]'); Nowa-Baza 'przed nadaniem'
   "Rola sysadmin konta ${u}: " + (@(Sql 'SELECT IS_SRVROLEMEMBER(N''sysadmin'', @u) AS r' @{ u = $u })[0]).r
   $p = Nowa-Konfiguracja $tag @{ BazySystemowe = $true; Archiwum = "$T\archiwum\$tag"; ArchiwumDrugie = "$T\archiwum2\$tag"; Dziennik = "$ustF\dziennik" }
   if (Test-Path "$ustF\$nazwa.psd1") { Remove-Item "$ustF\$nazwa.psd1" }   # ślad poprzedniego testu

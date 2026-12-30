@@ -36,7 +36,7 @@ $ust = Read-Konfiguracja $Konfiguracja
 $inst = Get-NazwaInstancji $ust.Instancja
 $usl = if ($inst -eq 'MSSQLSERVER') { 'MSSQLSERVER' } else { "MSSQL`$$inst" }
 if (-not (Get-Service $usl -ErrorAction SilentlyContinue)) { throw "Nie ma usługi $usl" }
-foreach ($f in $ust.FolderKopii, $ust.FolderProby, $ust.Archiwum) { if ($f) { Set-Prawa $f @("NT SERVICE\${usl}:(OI)(CI)M") } }
+foreach ($f in $ust.FolderKopii, $ust.FolderProby) { if ($f) { Set-Prawa $f @("NT SERVICE\${usl}:(OI)(CI)M") } }
 Set-Prawa $ust.Dziennik @()
 
 if (-not [Diagnostics.EventLog]::SourceExists('mssql-kopie')) { New-EventLog -LogName Application -Source 'mssql-kopie' }
@@ -49,6 +49,9 @@ if (-not $BezZadania) {
   $c = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument "/d /c `"`"$cel\backupall.bat`" `"$Konfiguracja`"`""
   Register-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName "kopia $Konfiguracja" -Action $c -Trigger $w -Principal $kto -Settings $nast -Force | Out-Null
   if ($ust.Archiwum) {
+    # Dysk archiwum może być teraz odłączony: to nie zatrzymuje instalacji kopii
+    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$cel\archiwum.ps1" -Konfiguracja $Konfiguracja -Zaloz
+    if ($LASTEXITCODE -ge 2) { "UWAGA: archiwum nie założone. Po podłączeniu dysku: $cel\archiwum.ps1 -Konfiguracja $Konfiguracja -Zaloz" }
     $c = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$cel\archiwum.ps1`" -Konfiguracja `"$Konfiguracja`" -Okresowo"
     $w = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Saturday -At '12:00'
     Register-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName "archiwum $Konfiguracja" -Action $c -Trigger $w -Principal $kto -Settings $nast -Force | Out-Null

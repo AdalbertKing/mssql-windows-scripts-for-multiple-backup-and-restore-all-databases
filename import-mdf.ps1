@@ -15,7 +15,7 @@ $ust = Read-Konfiguracja $Konfiguracja
 if (-not $ust.Archiwum -or -not $ust.FolderProby) { throw 'Potrzebne ustawienia Archiwum i FolderProby' }
 $Zrodlo = [IO.Path]::GetFullPath($Zrodlo).TrimEnd('\')
 foreach ($x in $ust.FolderProby, $ust.Archiwum) { if ("$x\".StartsWith("$Zrodlo\", [StringComparison]::OrdinalIgnoreCase)) { throw "Folder roboczy leży w źródle: $x" } }
-[void][IO.Directory]::CreateDirectory($ust.Archiwum)
+$brak = Test-MiejsceArchiwum $ust.Archiwum; if ($brak) { throw "Archiwum niedostępne: $brak" }
 $pol = Connect-Sql $ust.Instancja
 $wyniki = @()
 

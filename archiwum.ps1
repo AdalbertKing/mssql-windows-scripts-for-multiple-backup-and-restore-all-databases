@@ -2,6 +2,7 @@
 # Archiwum nieużywanych baz. Ten skrypt nigdy niczego z archiwum nie kasuje.
 #   -Dodaj BAZA            baza, która jeszcze działa (pełna COPY_ONLY, nie rusza różnicowych)
 #   -DodajKomplet FOLDER   baza, której już nie ma: ostatni komplet z folderu kopii (polecenie podaje nocny bieg)
+#   -Zaloz                 zakłada pusty folder archiwum w miejscach z konfiguracji (raz, przy podłączonym dysku)
 #   -Lista                 co jest w archiwum
 #   -Sprawdz               sumy kontrolne w obu miejscach
 #   -Proba BAZA            próbne odtworzenie z DBCC CHECKDB, potem usunięcie próby
@@ -13,6 +14,7 @@ param(
   [Parameter(Mandatory, ParameterSetName = 'Dodaj')][string]$Dodaj,
   [Parameter(Mandatory, ParameterSetName = 'Komplet')][string]$DodajKomplet,
   [Parameter(ParameterSetName = 'Dodaj')][Parameter(ParameterSetName = 'Komplet')][string]$Firma = '',
+  [Parameter(Mandatory, ParameterSetName = 'Zaloz')][switch]$Zaloz,
   [Parameter(ParameterSetName = 'Lista')][switch]$Lista,
   [Parameter(Mandatory, ParameterSetName = 'Sprawdz')][switch]$Sprawdz,
   [Parameter(Mandatory, ParameterSetName = 'Proba')][string]$Proba,
@@ -28,9 +30,21 @@ $raport = ''
 try {
   $ust = Read-Konfiguracja $Konfiguracja
   if (-not $ust.Archiwum) { throw 'W konfiguracji brak ustawienia Archiwum' }
-  [void][IO.Directory]::CreateDirectory($ust.Archiwum)
+  $tryb = $PSCmdlet.ParameterSetName; $brak = ''; $oba = $true
+  if ($tryb -ne 'Zaloz') {
+    $brak = Test-MiejsceArchiwum $ust.Archiwum
+    if ($brak) { if ($Okresowo) { Zglos "UWAGA: archiwum niedostępne, kontrola odłożona: $brak" 1 } else { throw "Archiwum niedostępne: $brak" } }
+    $x = if ($ust.ArchiwumDrugie) { Test-MiejsceArchiwum $ust.ArchiwumDrugie }
+    if ($x) {
+      if ($tryb -in 'Dodaj','Komplet') { throw "Drugie miejsce archiwum niedostępne: $x" }
+      Zglos "UWAGA: drugie miejsce archiwum niedostępne: $x" 1
+      $ust.ArchiwumDrugie = ''; $oba = $false
+    }
+  }
 
-  switch ($PSCmdlet.ParameterSetName) {
+  if (-not $brak) { switch ($tryb) {
+    'Zaloz' { foreach ($m in $ust.Archiwum, $ust.ArchiwumDrugie) { if ($m) { Zglos (New-MiejsceArchiwum $m) } } }
+
     'Lista' { Get-WpisyArchiwum $ust.Archiwum | Sort-Object Baza, Dane | Format-Table Baza, Firma, @{ n = 'Dane z'; e = { (Get-Lokalnie $_.Dane).ToString('yyyy-MM-dd HH:mm') } }, WersjaSql, @{ n = 'MB'; e = { [Math]::Round($_.Rozmiar / 1MB, 1) } }, Sprawdzono, Proba -AutoSize }
 
     'Dodaj' {
@@ -59,7 +73,7 @@ try {
       Zglos "Komplety w $(Split-Path $d) można teraz usunąć ręcznie."
     }
 
-    'Sprawdz' { foreach ($w in @(Get-WpisyArchiwum $ust.Archiwum)) { $x = Test-WpisArchiwum $ust $w; if ($x) { Zglos "BŁĄD $($w.Baza): $x" 2 } else { Zglos "OK $($w.Baza) $($w.Folder)" } } }
+    'Sprawdz' { foreach ($w in @(Get-WpisyArchiwum $ust.Archiwum)) { $x = Test-WpisArchiwum $ust $w $oba; if ($x) { Zglos "BŁĄD $($w.Baza): $x" 2 } else { Zglos "OK $($w.Baza) $($w.Folder)" } } }
 
     'Proba' {
       $w = @(Get-WpisyArchiwum $ust.Archiwum | Where-Object Baza -eq $Proba)
@@ -73,7 +87,7 @@ try {
       foreach ($w in @(Get-WpisyArchiwum $ust.Archiwum)) {
         try {
           if (-not $w.Sprawdzono -or ($teraz - (Get-Lokalnie $w.Sprawdzono).ToUniversalTime()).TotalDays -ge 28) {
-            $x = Test-WpisArchiwum $ust $w
+            $x = Test-WpisArchiwum $ust $w $oba
             if ($x) { throw $x }
             Zglos "Sumy zgodne: $($w.Baza)"
           }
@@ -86,8 +100,8 @@ try {
       }
     }
   }
-  Write-Spis $ust
-  if (-not $ust.ArchiwumDrugie) { Zglos 'UWAGA: ArchiwumDrugie jest puste, archiwum ma tylko jedno miejsce.' 1 }
+  Write-Spis $ust }
+  if ($oba -and -not $brak -and -not $ust.ArchiwumDrugie) { Zglos 'UWAGA: ArchiwumDrugie jest puste, archiwum ma tylko jedno miejsce.' 1 }
 } catch { Zglos "BŁĄD: $(Get-BladSql $_)" 2 }
 finally { if ($pol) { $pol.Dispose() }; if ($blokada) { $blokada.Dispose() } }
 

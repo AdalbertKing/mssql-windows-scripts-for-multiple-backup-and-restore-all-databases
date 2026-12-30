@@ -71,6 +71,21 @@ Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest
 
 Skrypt niczego z archiwum nie kasuje. Każdy wpis: `kopia.zip`, `kopia.json`, `restore.sql`; spis w `spis.csv`.
 
+### Dysk archiwum
+
+Archiwum może leżeć na dysku wspólnym z innymi danymi i nie musi być stale podłączone. W `Archiwum` podaj własny folder,
+np. `E:\archiwum-sql`; całego dysku skrypt nie przyjmie. Przy podłączonym dysku, raz, jako administrator:
+
+```powershell
+& 'C:\Program Files\mssql-kopie\archiwum.ps1' -Konfiguracja INSERTGT -Zaloz
+```
+
+- `-Zaloz` tworzy folder ze znacznikiem `mssql-kopie-archiwum.json`. W niepustym, cudzym folderze odmawia. Skrypt pisze tylko w folderze ze znacznikiem.
+- Dysk odłączony albo inny dysk pod tą samą literą: `-Dodaj` odmawia, zadanie `archiwum` zgłasza ostrzeżenie (kod 1) i odkłada kontrolę.
+  Zwykłe kopie działają dalej.
+- Na dysku NTFS folder widzą tylko administratorzy i SYSTEM, dlatego polecenia archiwum uruchamiaj jako administrator.
+- Jeden dysk to jedna kopia. Drugie miejsce podaje się w `ArchiwumDrugie`.
+
 ```powershell
 & 'C:\Program Files\mssql-kopie\archiwum.ps1' -Konfiguracja INSERTGT -Dodaj FIRMA -Firma 'Pełna nazwa firmy'
 & 'C:\Program Files\mssql-kopie\archiwum.ps1' -Konfiguracja INSERTGT -Lista
@@ -112,5 +127,5 @@ Kopii dziennika transakcji (baza w modelu FULL dostaje ostrzeżenie), kopii zdal
 
 ## Testy
 
-`testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1` działają tylko na niej
+`testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1`, `test-dysk.ps1` działają tylko na niej
 i **usuwają z niej wszystkie bazy użytkownika**. `test-system.ps1` (administrator) sprawdza zadanie na koncie SYSTEM.

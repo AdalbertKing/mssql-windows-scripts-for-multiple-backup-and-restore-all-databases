@@ -31,6 +31,8 @@ function Read-Konfiguracja([string]$Nazwa) {
     if ($k[$n]) {
       if (-not [IO.Path]::IsPathRooted($k[$n])) { throw "${n}: wymagana pełna ścieżka" }
       $k[$n] = $k[$n].TrimEnd('\')
+      # Archiwum może leżeć na wspólnym dysku, więc zawsze ma własny folder
+      if ($k[$n] -match '^[A-Za-z]:$' -or $k[$n] -match '^\\\\[^\\]+\\[^\\]+$') { throw "${n}: podaj folder, nie cały dysk ani udział ($($z[$n]))" }
     }
   }
   $k.Pomin = @($k.Pomin)

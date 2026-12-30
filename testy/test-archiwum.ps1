@@ -6,6 +6,7 @@ $konf = Nowa-Konfiguracja $tag @{ Archiwum = $a1; ArchiwumDrugie = $a2 }
 function Arch { $script:Wyjscie = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$Repo\archiwum.ps1" -Konfiguracja $konf @args 2>&1 | Out-String; $LASTEXITCODE }
 function Rozpakuj($Wpis, [string]$Dokad) { Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory("$($Wpis.Folder)\kopia.zip", $Dokad) }
 . (Join-Path $Repo 'wspolne-archiwum.ps1')
+[void](Arch -Zaloz)
 if ($Czesc -contains 1) {
 Usun-Bazy
 Nowa-Baza "Zmarła & O'Brien]"; Nowa-Baza 'zywa'

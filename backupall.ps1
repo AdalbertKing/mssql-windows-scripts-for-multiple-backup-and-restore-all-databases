@@ -214,7 +214,7 @@ try {
   Write-Sql (Join-Path $folder 'restoreall.sql') (Get-SkryptRestore $poz $n '' $false)
   Write-Sql (Join-Path $folder 'setrecovery.sql') (Get-SkryptSetRecovery @($poz | ForEach-Object { $_.Cel }))
 
-  if ($ust.Archiwum -and -not $ust.ArchiwumDrugie -and [IO.File]::Exists((Join-Path $ust.Archiwum 'spis.csv'))) { Add-Ostrzezenie 'Archiwum ma tylko jedno miejsce (ArchiwumDrugie jest puste)' }
+  if ($ust.Archiwum -and -not $ust.ArchiwumDrugie -and [IO.File]::Exists([IO.Path]::Combine($ust.Archiwum, 'spis.csv'))) { Add-Ostrzezenie 'Archiwum ma tylko jedno miejsce (ArchiwumDrugie jest puste)' }
   foreach ($x in [IO.Directory]::GetFiles($ust.Dziennik, "${inst}_*.log")) {
     if ([IO.Path]::GetFileName($x) -match '_\d{4}-\d\d-\d\d_\d{6}_\d+\.log$' -and [IO.File]::GetLastWriteTime($x) -lt $start.AddDays(-[int]$ust.DziennikDni)) { [IO.File]::Delete($x) }
   }

@@ -49,6 +49,30 @@ function Test-Zip([string]$Zip, $Sumy) {
   ''
 }
 
+# Miejsce archiwum ma znacznik. Bez niego skrypt nic tam nie pisze: dysk jest odłączony, pod literą jest inny dysk
+# albo pod pustym punktem podpięcia jest dysk systemowy. Zwraca powód albo pusty tekst.
+# Path.Combine, nie Join-Path: Join-Path przerywa skrypt, gdy nie ma litery dysku
+function Test-MiejsceArchiwum([string]$Folder) {
+  if ([IO.File]::Exists(([IO.Path]::Combine($Folder, 'mssql-kopie-archiwum.json')))) { return '' }
+  if ([IO.Directory]::Exists($Folder)) { return "w $Folder nie ma znacznika archiwum (inny dysk albo archiwum nie założone: -Zaloz)" }
+  "nie ma $Folder (dysk odłączony albo archiwum nie założone: -Zaloz)"
+}
+function New-MiejsceArchiwum([string]$Folder) {
+  if (-not (Test-MiejsceArchiwum $Folder)) { return "Już założone: $Folder" }
+  $r = [IO.Path]::GetPathRoot($Folder)
+  if (-not [IO.Directory]::Exists($r)) { throw "Nie ma dysku $r" }
+  if ([IO.Directory]::Exists($Folder) -and [IO.Directory]::GetFileSystemEntries($Folder).Count) { throw "Folder nie jest pusty, wybierz własny folder archiwum: $Folder" }
+  [void][IO.Directory]::CreateDirectory($Folder)
+  # Kopie zawierają dane firm: na wspólnym dysku widzą je tylko administratorzy i SYSTEM
+  $uwaga = ''
+  if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    & icacls.exe $Folder /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+    if ($LASTEXITCODE) { $uwaga = ' UWAGA: nie ograniczono praw do folderu (dysk bez NTFS?)' }
+  } else { $uwaga = ' UWAGA: bez praw administratora folder ma prawa odziedziczone z dysku' }
+  Write-Json (Join-Path $Folder 'mssql-kopie-archiwum.json') ([ordered]@{ Id = [guid]::NewGuid().ToString(); Zalozono = [DateTime]::UtcNow.ToString('o') })
+  "Założone: $Folder$uwaga"
+}
+
 function Get-WpisyArchiwum([string]$Archiwum) {
   foreach ($b in [IO.Directory]::GetDirectories($Archiwum)) {
     foreach ($d in [IO.Directory]::GetDirectories($b)) {
@@ -134,13 +158,14 @@ function Get-SkryptArchiwum($Wpis, [string]$Cel, [string]$Zrodlo, [string]$Folde
   Get-SkryptRestore @($poz) $n $Folder $true $d
 }
 
-function Test-WpisArchiwum($Ust, $Wpis) {
+function Test-WpisArchiwum($Ust, $Wpis, [bool]$ZapiszDate = $true) {
   $miejsca = @($Wpis.Folder); if ($Ust.ArchiwumDrugie) { $miejsca += Get-FolderDrugi $Ust $Wpis.Folder }
   foreach ($m in $miejsca) {
     $z = Join-Path $m 'kopia.zip'
     if (-not [IO.File]::Exists($z)) { return "brak $z" }
     if ((Get-SumaPliku $z) -ne $Wpis.Sha256) { return "zmieniona zawartość $z" }
   }
+  if (-not $ZapiszDate) { return '' }
   $Wpis.Sprawdzono = [DateTime]::UtcNow.ToString('o')
   Save-Wpis $Ust $Wpis
   ''

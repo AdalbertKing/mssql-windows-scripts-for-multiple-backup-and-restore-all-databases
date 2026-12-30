@@ -2,7 +2,7 @@
   Instancja      = '.\INSERTGT'
   FolderKopii    = 'D:\kopie-sql'
   FolderProby    = 'D:\proba-sql'
-  Archiwum       = 'D:\archiwum-sql'     # retencja tu nie zagląda; '' = bez archiwum
+  Archiwum       = 'D:\archiwum-sql'     # własny folder, nie cały dysk; dysk może być odłączany; '' = bez archiwum
   ArchiwumDrugie = ''                    # drugie miejsce, poza serwerem
   Tryb           = 'pelne-i-roznicowe'   # albo 'tylko-pelne' (okres przejściowy)
   PelnaDzien     = 'Sunday'
