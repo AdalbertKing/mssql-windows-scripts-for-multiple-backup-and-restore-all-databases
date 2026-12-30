@@ -79,12 +79,16 @@ try {
   }
   function Usun-Zadanie { Get-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName "*$nazwa" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false }
   $sidW = { param($p) $a = if ([IO.Directory]::Exists($p)) { [IO.Directory]::GetAccessControl($p, 'Owner') } else { [IO.File]::GetAccessControl($p, 'Owner') }; $a.GetOwner([Security.Principal.SecurityIdentifier]).Value }
-  $wl = "$T\proba\wlasciciel_$tag"; [void][IO.Directory]::CreateDirectory("$wl\kat"); [void][IO.Directory]::CreateDirectory("$wl\wzor"); foreach ($x in 'wzor.txt', 'plik.txt') { [IO.File]::WriteAllText("$wl\$x", 'tajne') }
-  & icacls.exe $wl /setowner '*S-1-5-32-544' /T | Out-Null; & icacls.exe $wl /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
-  $k1 = Obcy-Wlasciciel "$wl\wzor.txt"; foreach ($x in 'wzor.txt', 'wzor') { & icacls.exe "$wl\$x" /setowner '*S-1-5-19' | Out-Null }
-  $k2 = Obcy-Wlasciciel "$wl\wzor.txt"; $k3 = Obcy-Wlasciciel "$wl\wzor"
+  # Wzory leżą osobno i zostają: zmiana praw przez obcego odcina też administratorów
+  $wl = "$T\proba\wlasciciel_$tag"; $wz = "$T\proba\wzor_$tag"
+  foreach ($d in $wl, $wz) {
+    [void][IO.Directory]::CreateDirectory("$d\kat"); [IO.File]::WriteAllText("$d\plik.txt", 'tajne')
+    & icacls.exe $d /setowner '*S-1-5-32-544' /T | Out-Null; & icacls.exe $d /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+  }
+  $k1 = Obcy-Wlasciciel "$wz\plik.txt"; foreach ($x in 'plik.txt', 'kat') { & icacls.exe "$wz\$x" /setowner '*S-1-5-19' | Out-Null }
+  $k2 = Obcy-Wlasciciel "$wz\plik.txt"; $k3 = Obcy-Wlasciciel "$wz\kat"
   Sprawdz "punkt wyjścia: obcy nie zmieni praw pliku (kod $k1), a jako właściciel zmieni prawa pliku (kod $k2) i podfolderu (kod $k3)" ($k1 -eq 5 -and $k2 -eq 0 -and $k3 -eq 0)
-  [IO.File]::Delete("$wl\wzor.txt"); [IO.Directory]::Delete("$wl\wzor"); Folder-Prob $wl; Usun-Zadanie
+  Folder-Prob $wl; Usun-Zadanie
   foreach ($x in 'plik.txt', 'kat') {
     & icacls.exe "$wl\$x" /setowner '*S-1-5-19' | Out-Null
     $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa 2>&1 }
