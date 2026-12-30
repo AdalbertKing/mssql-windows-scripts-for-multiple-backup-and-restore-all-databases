@@ -19,7 +19,7 @@ Cykliczne kopie wszystkich baz jednej instancji MS SQL: pełne i różnicowe, ze
    ```
 
    Różnicowe co 2 godziny od 10:00 do 20:00: `-Godzina 10:00 -CoIleGodzin 2 -PrzezGodzin 10`.
-   Gdy folder kopii już istnieje i do niego albo do czegoś w środku mają dostęp inne konta, instalator odmówi. `-PrawaFolderow Zabezpiecz`
+   Gdy folder kopii już istnieje, a on albo coś w środku jest dostępne dla innych kont lub do nich należy, instalator odmówi. `-PrawaFolderow Zabezpiecz`
    ogranicza dostęp do całej zawartości do administratorów, SYSTEM i usługi SQL, `Zostaw` nikomu nie odbiera dostępu,
    dodaje tylko prawa administratorom, SYSTEM i usłudze SQL. Najprościej wskazać nowy folder.
    Błąd ustawiania praw zatrzymuje instalację. Dowiązanie do innego folderu w środku też, z wyjątkiem trybu `Zostaw`, który zawartości nie sprawdza.
@@ -62,6 +62,7 @@ Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest
 - Każda baza jest otwierana dopiero po odtworzeniu pełnej i różnicowej. Gdy odtwarzanie przerwie się w trakcie, zostaje w stanie RESTORING.
   Gdy nie zdążyło się zacząć (np. brak pliku pełnej), dotychczasowa baza zostaje bez zmian. W obu przypadkach skrypt kończy się błędem
   z jej nazwą: popraw przyczynę i uruchom ponownie z `@nadpisz bit = 1`. Świadome otwarcie starszego stanu: `gensql.ps1` z `-Data`.
+- Nie uruchamiaj starych skryptów `setrecovery*.sql` z wersji 3.5. Otwierają bazy bez sprawdzenia, czy odtworzenie się udało. Usuń je ręcznie, wersja 4.0 ich nie kasuje.
 - Data w `gensql.ps1` tylko w postaci rok-miesiąc-dzień, można dodać godzinę: `2026-12-30 14:00`.
 - Inny serwer, inne dyski: wpisz folder w `@folder`. Musi istnieć, a usługa SQL musi mieć tam prawo zapisu.
 - Przy sqlcmd dodaj `-x`. Bez tego nazwa bazy zawierająca `$(...)` byłaby czytana jako zmienna.
@@ -82,7 +83,9 @@ Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest
   oznacza to około 8 pełnych każdej bazy: policz miejsce albo zmniejsz ustawienie.
 - Baza, która zniknęła z serwera, i dawna baza zastąpiona inną o tej samej nazwie: kopie zostają, a bieg podaje gotowe
   polecenie przeniesienia do archiwum.
-- Skrypt kasuje tylko własne pliki. Gdy w folderze kompletu leży coś obcego albo kopia, której nie ma w opisie, folder zostaje.
+- Skrypt kasuje tylko kopie z opisu kompletu (`komplet.json`) i własne pliki pomocnicze. Gdy w folderze leży coś obcego, folder zostaje.
+- Kopia `.bak`, której nie ma w opisie, np. po zaniku zasilania, nigdy nie jest kasowana. Zostaje razem z opisem, a każdy bieg ostrzega
+  (co najmniej kod 1), także gdy bazy nie ma już na serwerze. Sprawdź taką kopię, potem usuń albo przenieś cały folder.
 
 ## Archiwum nieużywanych baz
 

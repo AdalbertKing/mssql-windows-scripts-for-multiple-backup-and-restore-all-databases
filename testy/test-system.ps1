@@ -64,6 +64,42 @@ try {
   $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa -PrawaFolderow Zabezpiecz -BezZadania 2>&1 }; $kod = $LASTEXITCODE
   $k1 = Zwykly-Czyta $plik; $k2 = Zwykly-Pisze $plik
   Sprawdz "Zabezpiecz: pliku w środku zwykły użytkownik nie przeczyta (kod $k1) i nie zmieni (kod $k2)" ($kod -eq 0 -and $k1 -gt 0 -and $k2 -gt 0 -and [IO.File]::ReadAllText($plik) -eq 'tajne') "$w $($script:Wyjscie)"
+
+  # Obcy właściciel bez żadnego prawa. LOCAL SERVICE: prawdziwe konto bez praw administratora, bez zakładania nowego.
+  # Rodzaj podany z góry: w zamkniętym folderze to konto nie odróżni pliku od podfolderu
+  function Obcy-Wlasciciel([string]$p) {
+    $typ = if ([IO.Directory]::Exists($p)) { 'DirectoryInfo' } else { 'FileInfo' }
+    $ps1 = "try { `$i = [IO.$typ]'$p'; `$a = `$i.GetAccessControl('Access'); `$a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier 'S-1-5-19'), 'FullControl', 'Allow'))); `$i.SetAccessControl(`$a); exit 0 } catch { exit 5 }"
+    # Nowe zadanie za każdym razem, inaczej widać by wynik poprzedniego
+    Get-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName 'obcy' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
+    Register-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName 'obcy' -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -EncodedCommand $([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ps1)))") -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-19' -LogonType ServiceAccount) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -Force | Out-Null
+    Start-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName 'obcy'; $do = (Get-Date).AddSeconds(60)
+    do { Start-Sleep -Milliseconds 500; $x = (Get-ScheduledTaskInfo -TaskPath '\mssql-kopie\' -TaskName 'obcy').LastTaskResult } while ((Get-Date) -lt $do -and $x -notin 0, 5)
+    $x
+  }
+  function Usun-Zadanie { Get-ScheduledTask -TaskPath '\mssql-kopie\' -TaskName "*$nazwa" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false }
+  $sidW = { param($p) $a = if ([IO.Directory]::Exists($p)) { [IO.Directory]::GetAccessControl($p, 'Owner') } else { [IO.File]::GetAccessControl($p, 'Owner') }; $a.GetOwner([Security.Principal.SecurityIdentifier]).Value }
+  # Wzory leżą osobno i zostają: zmiana praw przez obcego odcina też administratorów
+  $wl = "$T\proba\wlasciciel_$tag"; $wz = "$T\proba\wzor_$tag"
+  foreach ($d in $wl, $wz) {
+    [void][IO.Directory]::CreateDirectory("$d\kat"); [IO.File]::WriteAllText("$d\plik.txt", 'tajne')
+    & icacls.exe $d /setowner '*S-1-5-32-544' /T | Out-Null; & icacls.exe $d /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+  }
+  $k1 = Obcy-Wlasciciel "$wz\plik.txt"; foreach ($x in 'plik.txt', 'kat') { & icacls.exe "$wz\$x" /setowner '*S-1-5-19' | Out-Null }
+  $k2 = Obcy-Wlasciciel "$wz\plik.txt"; $k3 = Obcy-Wlasciciel "$wz\kat"
+  Sprawdz "punkt wyjścia: obcy nie zmieni praw pliku (kod $k1), a jako właściciel zmieni prawa pliku (kod $k2) i podfolderu (kod $k3)" ($k1 -eq 5 -and $k2 -eq 0 -and $k3 -eq 0)
+  Folder-Prob $wl; Usun-Zadanie
+  foreach ($x in 'plik.txt', 'kat') {
+    & icacls.exe "$wl\$x" /setowner '*S-1-5-19' | Out-Null
+    $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa 2>&1 }
+    Sprawdz "obcy właściciel ($x): odmowa, bez zadania" ($LASTEXITCODE -ne 0 -and $w -match 'PrawaFolderow' -and (& $bezZadania)) $w
+    & icacls.exe "$wl\$x" /setowner '*S-1-5-32-544' | Out-Null; Usun-Zadanie
+  }
+  foreach ($x in 'plik.txt', 'kat') { & icacls.exe "$wl\$x" /setowner '*S-1-5-19' | Out-Null }
+  $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa -PrawaFolderow Zabezpiecz -BezZadania 2>&1 }; $kod = $LASTEXITCODE
+  $k1 = Obcy-Wlasciciel "$wl\plik.txt"; $k2 = Obcy-Wlasciciel "$wl\kat"
+  Sprawdz "Zabezpiecz: dawny właściciel nie zmieni praw pliku (kod $k1) ani podfolderu (kod $k2)" ($kod -eq 0 -and $k1 -eq 5 -and $k2 -eq 5 -and (& $sidW "$wl\plik.txt") -eq 'S-1-5-32-544' -and (& $sidW "$wl\kat") -eq 'S-1-5-32-544') $w
+
   Folder-Prob $szeroki
   $w = Zewn { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\instaluj.ps1" -Konfiguracja $nazwa 2>&1 }
   Sprawdz 'folder dostępny dla wszystkich: odmowa, bez zadania' ($LASTEXITCODE -ne 0 -and $w -match 'PrawaFolderow' -and (& $bezZadania)) $w

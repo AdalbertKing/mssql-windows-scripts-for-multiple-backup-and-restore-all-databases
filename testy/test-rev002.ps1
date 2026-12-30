@@ -1,6 +1,6 @@
-﻿# Retencja, odtwarzanie, wybór bazy i import: przypadki z recenzji REV-20261230-002 (F1-F5).
+﻿# Retencja, odtwarzanie, wybór bazy, import i przerwane kasowanie: przypadki z recenzji REV-20261230-002 (F1-F5, F8).
 # Zakłada i usuwa tylko własne bazy, innych nie rusza.
-param([string[]]$Czesc = @('f1', 'f2', 'f3', 'f4', 'f5'))
+param([string[]]$Czesc = @('f1', 'f2', 'f3', 'f4', 'f5', 'f8'))
 . (Join-Path $PSScriptRoot 'pomoc.ps1')
 . (Join-Path $Repo 'wspolne-archiwum.ps1')
 $tag = "r2_$(Get-Date -Format HHmmss)"; $cudze = @(Sql 'SELECT name FROM sys.databases WHERE database_id > 4' | ForEach-Object { [string]$_.name }); $ja = [Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -36,6 +36,33 @@ try {
     [IO.File]::Copy("$A\pelna.bak", "$A\roznicowa_2099-01-01_000000.bak"); [void](Ile)
     Sprawdz 'kopia spoza opisu zostaje, własna pełna skasowana' ((Test-Path "$A\roznicowa_2099-01-01_000000.bak") -and -not (Test-Path "$A\pelna.bak")) $script:Wyjscie
     Drop $n
+  }
+
+  if ($Czesc -contains 'f8') {
+    '-- F8: nieznana kopia przeżywa przerwane kasowanie, wznowienie i zniknięcie bazy'
+    Konf 'wlasne' @{ Tryb = 'tylko-pelne'; HistoriaDni = 0; Komplety = 1 }; Nowa-Baza $n; [void](Ile); $A = $q[0].Folder
+    $obca = "$A\roznicowa_2099-01-01_000000.bak"; [IO.File]::Copy("$A\pelna.bak", $obca); $h = (Get-FileHash $obca).Hash
+    # Bieg przerwany tuż po zapisie Stan=usuwany, przed pierwszym skasowanym plikiem
+    $j = Read-Json "$A\komplet.json"; $j.Stan = 'usuwany'; Write-Json "$A\komplet.json" $j
+    $cala = { (Test-Path $obca) -and (Get-FileHash $obca).Hash -eq $h -and (Test-Path "$A\komplet.json") }
+    $k = Ile
+    Sprawdz "wznowione kasowanie: znana znika, nieznana i opis zostają, ostrzeżenie, kod $k" ($k -eq 1 -and (& $cala) -and -not (Test-Path "$A\pelna.bak") -and $script:Wyjscie.Contains($obca)) $script:Wyjscie
+    $k = Ile
+    Sprawdz "kolejny bieg: bez zmian, znów ostrzega, kod $k" ($k -eq 1 -and (& $cala) -and $script:Wyjscie.Contains($obca)) $script:Wyjscie
+    $B = $q[-1].Folder; $duza = "$B\roznicowa_2099-01-01_000000.BAK"; [IO.File]::Copy("$B\pelna.bak", $duza); [void](Ile)
+    Sprawdz 'zwykła retencja: nieznana .BAK zostaje, znana znika' ((Test-Path $duza) -and -not (Test-Path "$B\pelna.bak") -and $script:Wyjscie.Contains($duza)) $script:Wyjscie
+    $C = $q[-1].Folder; [IO.File]::WriteAllText("$C\cudzy.tmp", 'x'); [IO.File]::WriteAllText("$C\pelna.bak.tmp", 'x')
+    $d = "$(Split-Path $A)\2020-01-01_000000"; $e = "$(Split-Path $A)\2020-01-02_000000"
+    foreach ($x in $d, $e) { [void][IO.Directory]::CreateDirectory($x); $j.Stan = 'w toku'; $j.Kopie = @(); Write-Json "$x\komplet.json" $j; [IO.File]::WriteAllText("$x\pelna.bak.tmp", 'x') }
+    [IO.File]::Copy("$C\pelna.bak", "$d\pelna.bak"); [void](Ile)
+    Sprawdz 'przerwana pełna: gotowy plik bez opisu zostaje, tymczasowy znika' ((Test-Path "$d\pelna.bak") -and (Test-Path "$d\komplet.json") -and -not (Test-Path "$d\pelna.bak.tmp") -and $script:Wyjscie.Contains("$d\pelna.bak")) $script:Wyjscie
+    Sprawdz 'przerwana pełna z samym plikiem tymczasowym: posprzątana w całości' (-not (Test-Path $e)) $script:Wyjscie
+    Sprawdz 'ostatni komplet: własny .tmp znika, cudzy zostaje' ((Test-Path "$C\cudzy.tmp") -and -not (Test-Path "$C\pelna.bak.tmp")) $script:Wyjscie
+    $wz = Odcisk $n; [IO.File]::Copy("$($q[-1].Folder)\restore-proba.sql", "$T\r2_f8.sql", $true); $k = Uruchom-Sql "$T\r2_f8.sql"
+    [void](Sql "DBCC CHECKDB($(Format-Tekst "${n}_PROBA")) WITH NO_INFOMSGS")
+    Sprawdz "najnowszy komplet odtwarza się, CHECKDB czysty, dane zgodne, kod $k" ($k -eq 0 -and (Odcisk "${n}_PROBA") -eq $wz) $script:Wyjscie
+    Drop "${n}_PROBA"; Drop $n; $k = Ile
+    Sprawdz "bazy nie ma już na serwerze: nieznana kopia zostaje, nadal ostrzega, kod $k" ($k -eq 1 -and (& $cala) -and $script:Wyjscie.Contains($obca)) $script:Wyjscie
   }
 
   if ($Czesc -contains 'f2') {
