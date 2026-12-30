@@ -4,7 +4,7 @@ param([string[]]$Czesc = @('zgoda', 'granice'))
 . (Join-Path $PSScriptRoot 'pomoc.ps1')
 . (Join-Path $Repo 'wspolne-archiwum.ps1')
 $tag = "zn_$(Get-Date -Format HHmmss)"; $cudze = @(Sql 'SELECT name FROM sys.databases WHERE database_id > 4' | ForEach-Object { [string]$_.name })
-$zgoda = '[Mm]ożna (teraz )?usunąć ręcznie'; $moje = New-Object Collections.Generic.List[string]
+$zgoda = '[Mm]ożna (teraz )?usunąć ręcznie'; $moje = New-Object Collections.Generic.List[string]; $lit = ''
 function Arch { $ErrorActionPreference = 'Continue'; $script:Wyjscie = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$Repo\archiwum.ps1" -Konfiguracja $konf @args 2>&1 | Out-String -Width 4000; $LASTEXITCODE }
 # Zakłada bazę, robi pełną i $Roznic różnicowych, usuwa bazę. Zostawia $f, $konf, $a1, $a2, $folder kompletu i $wzor danych
 function Znikajaca([string]$n, [bool]$Drugie, [int]$Roznic = 1) {
