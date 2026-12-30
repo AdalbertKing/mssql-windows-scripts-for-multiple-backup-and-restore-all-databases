@@ -4,6 +4,7 @@
 #   -DodajKomplet FOLDER   baza, której już nie ma: ostatni komplet z folderu kopii (polecenie podaje nocny bieg)
 #   -Zaloz                 zakłada pusty folder archiwum w miejscach z konfiguracji (raz, przy podłączonym dysku)
 #   -Lista                 co jest w archiwum
+#   -Uzupelnij             dopisuje do drugiego miejsca wpisy, których tam nie ma
 #   -Sprawdz               sumy kontrolne w obu miejscach
 #   -Proba BAZA            próbne odtworzenie z DBCC CHECKDB, potem usunięcie próby
 #   -Okresowo              dla Harmonogramu: sumy co 28 dni, próba co 365 dni
@@ -16,6 +17,7 @@ param(
   [Parameter(ParameterSetName = 'Dodaj')][Parameter(ParameterSetName = 'Komplet')][string]$Firma = '',
   [Parameter(Mandatory, ParameterSetName = 'Zaloz')][switch]$Zaloz,
   [Parameter(ParameterSetName = 'Lista')][switch]$Lista,
+  [Parameter(Mandatory, ParameterSetName = 'Uzupelnij')][switch]$Uzupelnij,
   [Parameter(Mandatory, ParameterSetName = 'Sprawdz')][switch]$Sprawdz,
   [Parameter(Mandatory, ParameterSetName = 'Proba')][string]$Proba,
   [Parameter(Mandatory, ParameterSetName = 'Okresowo')][switch]$Okresowo
@@ -26,23 +28,31 @@ param(
 $kod = 0; $pol = $null; $blokada = $null
 function Zglos([string]$t, [int]$k = 0) { $script:kod = [Math]::Max($script:kod, $k); $script:raport += "$t`r`n"; Write-Output $t | Out-Host }
 $raport = ''
+function Update-Drugie {
+  if (-not $ust.ArchiwumDrugie) { return }
+  foreach ($w in @(Get-WpisyArchiwum $ust.Archiwum)) {
+    try { if (Copy-DoDrugiego $ust $w) { Zglos "Drugie miejsce: dopisana $($w.Baza)" } } catch { Zglos "BŁĄD, drugie miejsce, $($w.Baza): $($_.Exception.Message)" 2 }
+  }
+}
 
 try {
   $ust = Read-Konfiguracja $Konfiguracja
   if (-not $ust.Archiwum) { throw 'W konfiguracji brak ustawienia Archiwum' }
-  $tryb = $PSCmdlet.ParameterSetName; $brak = ''; $oba = $true
+  $usunac = ''; $tryb = $PSCmdlet.ParameterSetName; $brak = ''; $oba = $true
   if ($tryb -ne 'Zaloz') {
     $brak = Test-MiejsceArchiwum $ust.Archiwum
     if ($brak) { if ($Okresowo) { Zglos "UWAGA: archiwum niedostępne, kontrola odłożona: $brak" 1 } else { throw "Archiwum niedostępne: $brak" } }
     $x = if ($ust.ArchiwumDrugie) { Test-MiejsceArchiwum $ust.ArchiwumDrugie }
     if ($x) {
-      if ($tryb -in 'Dodaj','Komplet') { throw "Drugie miejsce archiwum niedostępne: $x" }
-      Zglos "UWAGA: drugie miejsce archiwum niedostępne: $x" 1
+      if ($tryb -eq 'Uzupelnij') { throw "Drugie miejsce archiwum niedostępne: $x" }
+      Zglos "UWAGA: drugie miejsce archiwum niedostępne: $x. Po podłączeniu: -Uzupelnij" 1
       $ust.ArchiwumDrugie = ''; $oba = $false
     }
   }
 
   if (-not $brak) { switch ($tryb) {
+    'Uzupelnij' { if (-not $ust.ArchiwumDrugie) { throw 'W konfiguracji brak ustawienia ArchiwumDrugie' } }
+
     'Zaloz' { foreach ($m in $ust.Archiwum, $ust.ArchiwumDrugie) { if ($m) { Zglos (New-MiejsceArchiwum $m) } } }
 
     'Lista' { Get-WpisyArchiwum $ust.Archiwum | Sort-Object Baza, Dane | Format-Table Baza, Firma, @{ n = 'Dane z'; e = { (Get-Lokalnie $_.Dane).ToString('yyyy-MM-dd HH:mm') } }, WersjaSql, @{ n = 'MB'; e = { [Math]::Round($_.Rozmiar / 1MB, 1) } }, Sprawdzono, Proba -AutoSize }
@@ -70,7 +80,7 @@ try {
       $k.Zarchiwizowany = [DateTime]::UtcNow.ToString('o')
       Save-Komplet $k
       Zglos "Zarchiwizowana: $($w.Folder)"
-      Zglos "Komplety w $(Split-Path $d) można teraz usunąć ręcznie."
+      if ($oba) { $usunac = "Komplety w $(Split-Path $d) można teraz usunąć ręcznie." } else { Zglos "Nie usuwaj kompletów w $(Split-Path $d), dopóki -Uzupelnij nie zapisze drugiego miejsca." 1 }
     }
 
     'Sprawdz' { foreach ($w in @(Get-WpisyArchiwum $ust.Archiwum)) { $x = Test-WpisArchiwum $ust $w $oba; if ($x) { Zglos "BŁĄD $($w.Baza): $x" 2 } else { Zglos "OK $($w.Baza) $($w.Folder)" } } }
@@ -83,6 +93,7 @@ try {
     }
 
     'Okresowo' {
+      Update-Drugie
       $teraz = [DateTime]::UtcNow
       foreach ($w in @(Get-WpisyArchiwum $ust.Archiwum)) {
         try {
@@ -100,8 +111,9 @@ try {
       }
     }
   }
+  if ($tryb -in 'Dodaj','Komplet','Uzupelnij') { Update-Drugie }
+  if ($usunac -and $kod -lt 2) { Zglos $usunac }
   Write-Spis $ust }
-  if ($oba -and -not $brak -and -not $ust.ArchiwumDrugie) { Zglos 'UWAGA: ArchiwumDrugie jest puste, archiwum ma tylko jedno miejsce.' 1 }
 } catch { Zglos "BŁĄD: $(Get-BladSql $_)" 2 }
 finally { if ($pol) { $pol.Dispose() }; if ($blokada) { $blokada.Dispose() } }
 

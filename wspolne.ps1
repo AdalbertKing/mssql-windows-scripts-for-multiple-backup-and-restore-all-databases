@@ -35,6 +35,7 @@ function Read-Konfiguracja([string]$Nazwa) {
       if ($k[$n] -match '^[A-Za-z]:$' -or $k[$n] -match '^\\\\[^\\]+\\[^\\]+$') { throw "${n}: podaj folder, nie cały dysk ani udział ($($z[$n]))" }
     }
   }
+  if ($k.Archiwum -and $k.ArchiwumDrugie -and ("$($k.Archiwum)\".StartsWith("$($k.ArchiwumDrugie)\", [StringComparison]::OrdinalIgnoreCase) -or "$($k.ArchiwumDrugie)\".StartsWith("$($k.Archiwum)\", [StringComparison]::OrdinalIgnoreCase))) { throw 'Archiwum i ArchiwumDrugie muszą być osobnymi folderami' }
   $k.Pomin = @($k.Pomin)
   $k
 }

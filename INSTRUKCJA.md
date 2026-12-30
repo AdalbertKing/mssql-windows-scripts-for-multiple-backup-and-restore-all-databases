@@ -81,10 +81,20 @@ np. `E:\archiwum-sql`; całego dysku skrypt nie przyjmie. Przy podłączonym dys
 ```
 
 - `-Zaloz` tworzy folder ze znacznikiem `mssql-kopie-archiwum.json`. W niepustym, cudzym folderze odmawia. Skrypt pisze tylko w folderze ze znacznikiem.
-- Dysk odłączony albo inny dysk pod tą samą literą: `-Dodaj` odmawia, zadanie `archiwum` zgłasza ostrzeżenie (kod 1) i odkłada kontrolę.
+- Główny dysk odłączony albo inny dysk pod tą samą literą: `-Dodaj` odmawia, zadanie `archiwum` zgłasza ostrzeżenie (kod 1) i odkłada kontrolę.
   Zwykłe kopie działają dalej.
 - Na dysku NTFS folder widzą tylko administratorzy i SYSTEM, dlatego polecenia archiwum uruchamiaj jako administrator.
-- Jeden dysk to jedna kopia. Drugie miejsce podaje się w `ArchiwumDrugie`.
+
+### Drugie miejsce (opcja)
+
+`ArchiwumDrugie` puste = archiwum w jednym miejscu, bez ostrzeżeń. Jeden dysk to jedna kopia.
+Drugie miejsce można dodać w dowolnej chwili: wpisz folder w konfiguracji, podłącz dysk i uruchom kolejno `-Zaloz` i `-Uzupelnij`.
+`-Uzupelnij` dopisuje brakujące wpisy i sprawdza ich sumy; zadanie `archiwum` robi to samo co sobotę.
+
+- Drugie miejsce odłączone: nowa baza trafia do głównego, a skrypt ostrzega (kod 1). Nie usuwaj wtedy bazy ani jej kompletów,
+  dopóki `-Uzupelnij` nie skończy się kodem 0.
+- Data kontroli zapisuje się tylko wtedy, gdy sprawdzono wszystkie miejsca z konfiguracji.
+- Awaria głównego dysku: wpisz drugie miejsce jako `Archiwum`, nowy dysk jako `ArchiwumDrugie`, potem `-Zaloz` i `-Uzupelnij`.
 
 ```powershell
 & 'C:\Program Files\mssql-kopie\archiwum.ps1' -Konfiguracja INSERTGT -Dodaj FIRMA -Firma 'Pełna nazwa firmy'

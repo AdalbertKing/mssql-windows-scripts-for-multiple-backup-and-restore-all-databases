@@ -76,6 +76,7 @@ function New-MiejsceArchiwum([string]$Folder) {
 function Get-WpisyArchiwum([string]$Archiwum) {
   foreach ($b in [IO.Directory]::GetDirectories($Archiwum)) {
     foreach ($d in [IO.Directory]::GetDirectories($b)) {
+      if ($d.EndsWith(".w-toku")) { continue }   # przerwany zapis
       $j = Join-Path $d 'kopia.json'
       if (-not [IO.File]::Exists($j)) { continue }
       $w = Read-Json $j; $w | Add-Member Folder $d -Force; $w.Kopie = @($w.Kopie); $w
@@ -104,6 +105,19 @@ function Write-Spis($Ust) {
 }
 
 # $Kopie: opisy (Plik, Rodzaj, Start, Guid, Podstawa, Pliki), $Pliki: ich pełne ścieżki
+# Dopisuje wpis do drugiego miejsca, jeśli go tam nie ma. Zwraca $true, gdy coś skopiowała.
+function Copy-DoDrugiego($Ust, $Wpis) {
+  $d2 = Get-FolderDrugi $Ust $Wpis.Folder; $t2 = "$d2.w-toku"
+  if ([IO.File]::Exists((Join-Path $d2 'kopia.zip'))) { return $false }
+  if ([IO.Directory]::Exists($d2)) { throw "Folder w drugim miejscu nie ma kopia.zip, sprawdź ręcznie: $d2" }
+  if ((Get-WolneMiejsce $Ust.ArchiwumDrugie) -lt ($Wpis.Rozmiar + 2MB)) { throw "Za mało miejsca w $($Ust.ArchiwumDrugie)" }
+  [void][IO.Directory]::CreateDirectory($t2)   # po przerwanym kopiowaniu nadpisuje własne pliki
+  foreach ($n in 'kopia.zip','restore.sql','kopia.json') { [IO.File]::Copy((Join-Path $Wpis.Folder $n), (Join-Path $t2 $n), $true) }
+  if ((Get-SumaPliku (Join-Path $t2 'kopia.zip')) -ne $Wpis.Sha256) { throw "Drugie miejsce: suma się nie zgadza ($t2)" }
+  [IO.Directory]::Move($t2, $d2)
+  $true
+}
+
 function Add-DoArchiwumZPlikow($Polaczenie, $Ust, [string]$Baza, [string]$Firma, $Kopie, [string[]]$Pliki, [string]$Zrodlo = 'kopie bieżące', [string]$Dane = '') {
   foreach ($p in $Pliki) { [void](Invoke-Sql $Polaczenie 'RESTORE VERIFYONLY FROM DISK = @p WITH CHECKSUM' @{ p = $p }) }
   $o = Get-OpisKopii $Polaczenie $Pliki[0]
@@ -127,14 +141,6 @@ function Add-DoArchiwumZPlikow($Polaczenie, $Ust, [string]$Baza, [string]$Firma,
   }
   Write-Sql (Join-Path $t 'restore.sql') (Get-SkryptArchiwum $w $Baza '' '')
   Write-Json (Join-Path $t 'kopia.json') ($w | Select-Object * -ExcludeProperty Folder)
-  if ($Ust.ArchiwumDrugie) {
-    $d2 = Get-FolderDrugi $Ust $d; $t2 = "$d2.w-toku"
-    if ([IO.Directory]::Exists($d2) -or [IO.Directory]::Exists($t2)) { throw "Drugie miejsce już ma ten folder: $d2" }
-    [void][IO.Directory]::CreateDirectory($t2)
-    foreach ($n in 'kopia.zip','restore.sql','kopia.json') { [IO.File]::Copy((Join-Path $t $n), (Join-Path $t2 $n)) }
-    if ((Get-SumaPliku (Join-Path $t2 'kopia.zip')) -ne $w.Sha256) { throw "Drugie miejsce: suma się nie zgadza ($t2)" }
-    [IO.Directory]::Move($t2, $d2)
-  }
   [IO.Directory]::Move($t, $d)
   $w.Folder = $d
   $w

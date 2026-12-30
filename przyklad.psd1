@@ -3,7 +3,7 @@
   FolderKopii    = 'D:\kopie-sql'
   FolderProby    = 'D:\proba-sql'
   Archiwum       = 'D:\archiwum-sql'     # własny folder, nie cały dysk; dysk może być odłączany; '' = bez archiwum
-  ArchiwumDrugie = ''                    # drugie miejsce, poza serwerem
+  ArchiwumDrugie = ''                    # drugie miejsce, poza serwerem; '' = tylko jedno
   Tryb           = 'pelne-i-roznicowe'   # albo 'tylko-pelne' (okres przejściowy)
   PelnaDzien     = 'Sunday'
   PelnaMaxDni    = 7                     # starsza pełna = nowa pełna, nawet w inny dzień
