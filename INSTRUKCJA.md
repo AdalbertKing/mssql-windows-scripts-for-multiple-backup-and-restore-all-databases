@@ -20,8 +20,9 @@ Cykliczne kopie wszystkich baz jednej instancji MS SQL: pełne i różnicowe, ze
 
    Różnicowe co 2 godziny od 10:00 do 20:00: `-Godzina 10:00 -CoIleGodzin 2 -PrzezGodzin 10`.
    Gdy folder kopii już istnieje i do niego albo do czegoś w środku mają dostęp inne konta, instalator odmówi. `-PrawaFolderow Zabezpiecz`
-   ogranicza dostęp do całej zawartości do administratorów, SYSTEM i usługi SQL, `Zostaw` nie zmienia niczego. Najprościej wskazać nowy folder.
-   Dowiązanie do innego folderu w środku albo błąd ustawiania praw zatrzymuje instalację.
+   ogranicza dostęp do całej zawartości do administratorów, SYSTEM i usługi SQL, `Zostaw` nikomu nie odbiera dostępu,
+   dodaje tylko prawa administratorom, SYSTEM i usłudze SQL. Najprościej wskazać nowy folder.
+   Błąd ustawiania praw zatrzymuje instalację. Dowiązanie do innego folderu w środku też, z wyjątkiem trybu `Zostaw`, który zawartości nie sprawdza.
 3. Administrator SQL uruchamia `C:\Program Files\mssql-kopie\uprawnienia.sql`.
 4. Sprawdź prawa (jako administrator Windows i SQL): `sprawdz-prawa.ps1`, opis w części „Prawa”.
 5. Uruchom zadanie `\mssql-kopie\kopia INSERTGT` w Harmonogramie i sprawdź `STAN.json`.
@@ -58,12 +59,13 @@ Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest
 
 - Inna nazwa bazy w `gensql.ps1` wymaga `-Folder`. Bez niego skrypt odmawia, bo wskazywałby pliki oryginalnej bazy.
 - Gdy baza istnieje albo na miejscu leżą jej pliki (np. odłączonej), skrypt odmawia. Żeby nadpisać, zmień na górze `@nadpisz bit = 0` na `1`.
-- Każda baza jest otwierana dopiero po odtworzeniu pełnej i różnicowej. Gdy coś się nie uda, zostaje w stanie RESTORING, a skrypt kończy się
-  błędem z jej nazwą: popraw przyczynę i uruchom ponownie z `@nadpisz bit = 1`. Świadome otwarcie starszego stanu: `gensql.ps1` z `-Data`.
-- Data w `gensql.ps1` tylko w postaci rok-miesiąc-dzień.
+- Każda baza jest otwierana dopiero po odtworzeniu pełnej i różnicowej. Gdy odtwarzanie przerwie się w trakcie, zostaje w stanie RESTORING.
+  Gdy nie zdążyło się zacząć (np. brak pliku pełnej), dotychczasowa baza zostaje bez zmian. W obu przypadkach skrypt kończy się błędem
+  z jej nazwą: popraw przyczynę i uruchom ponownie z `@nadpisz bit = 1`. Świadome otwarcie starszego stanu: `gensql.ps1` z `-Data`.
+- Data w `gensql.ps1` tylko w postaci rok-miesiąc-dzień, można dodać godzinę: `2026-12-30 14:00`.
 - Inny serwer, inne dyski: wpisz folder w `@folder`. Musi istnieć, a usługa SQL musi mieć tam prawo zapisu.
 - Przy sqlcmd dodaj `-x`. Bez tego nazwa bazy zawierająca `$(...)` byłaby czytana jako zmienna.
-- Baz z nazwą kończącą się na `_PROBA` bieg nie kopiuje i za każdym razem o tym ostrzega (kod 1). Po próbie usuń taką bazę.
+- Baz z nazwą kończącą się na `_PROBA` bieg nie kopiuje i za każdym razem o tym ostrzega (kod 1), chyba że baza jest w `Pomin`. Po próbie usuń taką bazę.
 - `master` i `msdb` mają kopie, ale nie mają skryptu: ich odtwarzanie opisuje
   [Microsoft](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/restore-the-master-database-transact-sql).
 - Na nowym serwerze loginy SQL trzeba założyć osobno: są w `master`, nie w kopiach baz.
@@ -127,7 +129,7 @@ tę daje tylko `-SprawdzKomplet`, niżej.
 ```
 
 - Tylko to polecenie mówi, że komplet można usunąć (kod 0). Sprawdza w tej chwili wszystkie miejsca archiwum i porównuje sumy plików kompletu
-  z zawartością ZIP. Cokolwiek się nie zgadza, dysk jest odłączony albo trwa kopia: kod 2 i brak zgody. Samo niczego nie usuwa.
+  z zawartością ZIP. Gdy coś się nie zgadza, dysk jest odłączony albo trwa kopia, daje kod 2 i nie ma zgody. Samo niczego nie usuwa.
 - W folderze kompletu nie może być niczego obcego: podfolderu, archiwum ani pliku, którego nie ma w opisie kompletu.
 - Gdy w komplecie brakuje pliku, `-DodajKomplet` i `-SprawdzKomplet` odmawiają, dopóki go nie przywrócisz.
 - `-DodajKomplet` robi tę samą kontrolę na końcu. Przy odłączonym drugim miejscu zapisuje główne, kończy się kodem 1 i zgody nie daje.
@@ -153,7 +155,8 @@ niż serwer, na którym bazy mają być otwierane. Bazy żywe podaj w `-Pomin`.
 
 - Pliki źródłowe są tylko czytane. Bez kopii dziennika import odmawia, gdy SQL widzi plik pod jego oryginalną ścieżką.
 - Kod 0: wszystkie bazy są w archiwum, w obu miejscach, jeśli są dwa. Kod 1: brakuje drugiego miejsca (w raporcie `BEZ DRUGIEGO`);
-  podłącz dysk i uruchom `archiwum.ps1 -Uzupelnij`. Dopóki kod nie jest 0, nie usuwaj plików źródłowych.
+  podłącz dysk i uruchom `archiwum.ps1 -Uzupelnij`. Kod 2: co najmniej jednej bazy nie udało się zaimportować (`BLAD` w raporcie)
+  albo spis archiwum ma braki. Dopóki kod nie jest 0, nie usuwaj plików źródłowych.
 
 ## Prawa
 

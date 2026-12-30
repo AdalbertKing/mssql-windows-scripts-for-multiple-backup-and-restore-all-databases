@@ -52,7 +52,9 @@ try {
     [IO.File]::Move("$r.zabrany", $r); $k = Uruchom-Sql $rj -Nadpisz
     Sprawdz "po oddaniu pliku ten sam skrypt odtwarza, kod $k" ($k -eq 0 -and (Stan-Bazy $n) -eq '0/0' -and (Odcisk $n) -ne $A) $script:Wyjscie
     foreach ($para in @('SINGLE_USER', '0/1'), @('RESTRICTED_USER', '0/2')) {
-      [void](Sql "ALTER DATABASE $(Format-Nazwa $n) SET $($para[0]) WITH ROLLBACK IMMEDIATE"); $k = Uruchom-Sql $rj
+      # Osobny proces: połączenie, które włączyło SINGLE_USER, zajmuje jedyne miejsce i ukryłoby zmianę trybu przez skrypt
+      & sqlcmd.exe -S $Inst -E -b -Q "ALTER DATABASE $(Format-Nazwa $n) SET $($para[0]) WITH ROLLBACK IMMEDIATE" | Out-Null; if ($LASTEXITCODE) { throw 'zmiana trybu nieudana' }
+      $k = Uruchom-Sql $rj
       Sprawdz "odmowa przy $($para[0]): kod $k, tryb bez zmian" ($k -ne 0 -and (Stan-Bazy $n) -eq $para[1]) (Stan-Bazy $n)
     }
     $p = "$($q[-1].Folder)\pelna.bak"; [IO.File]::Move($p, "$p.zabrany"); $k = Uruchom-Sql $rj -Nadpisz; [IO.File]::Move("$p.zabrany", $p)

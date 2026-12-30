@@ -7,7 +7,7 @@ param(
   [int]$CoIleGodzin = 0,                         # 0 = raz na dobę
   [int]$PrzezGodzin = 0,                         # np. co 2 przez 10: od 10:00 do 20:00
   [switch]$BezZadania,
-  # Istniejący folder kopii z dostępem dla innych kont: Sprawdz = odmowa, Zabezpiecz = tylko administratorzy, SYSTEM i SQL, Zostaw = bez zmian
+  # Istniejący folder kopii z dostępem dla innych kont: Sprawdz = odmowa, Zabezpiecz = tylko administratorzy, SYSTEM i SQL, Zostaw = nikomu nie odbiera dostępu
   [ValidateSet('Sprawdz','Zabezpiecz','Zostaw')][string]$PrawaFolderow = 'Sprawdz',
   # Grupa albo konto, które może uruchomić zadanie kopii bez praw administratora. '' odbiera prawo; bez parametru zostaje, jak było.
   [string]$Uruchamiajacy
