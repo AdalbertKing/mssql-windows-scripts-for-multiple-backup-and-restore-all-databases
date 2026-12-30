@@ -31,7 +31,7 @@ while ($z.State -eq $trwa) {
 $kod = [int]$z.LastTaskResult
 # Szczegóły z Dziennika zdarzeń, jeśli to konto może go czytać
 try {
-  $w = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'mssql-kopie'; Id = 100, 101, 102, 103; StartTime = $od.AddSeconds(-2) } -ErrorAction Stop)
+  $w = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'mssql-kopie'; Id = 100, 101, 102, 103; StartTime = $od.AddSeconds(-2) } -ErrorAction Stop | Where-Object { $_.Message -match "(?m)^Konfiguracja: $([regex]::Escape($Konfiguracja))\s*$" })
   if ($w.Count) { $w[0].Message }
 } catch { }
 $opis = 'wszystkie bazy mają nową kopię', 'kopie są, ale są ostrzeżenia', 'co najmniej jedna baza bez nowej kopii', 'bieg się nie odbył albo został przerwany'

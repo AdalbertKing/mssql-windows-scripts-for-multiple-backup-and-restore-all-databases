@@ -45,7 +45,7 @@ Usun-Bazy
 "-- cofnięty zegar"
 Konf 'd'; Nowa-Baza 'd' 100; [void](Bieg $konf); Postarz $f 'd' -30; Dopisz 'd' 70; Start-Sleep 1
 $k = Bieg $konf; Start-Sleep 1; Dopisz 'd' 5; $k2 = Bieg $konf; $wz = Odcisk 'd'; Usun-Bazy
-Sprawdz 'restoreall.sql bierze ostatnią kopię, nie tę z datą z przyszłości' ((Uruchom-Sql "$f\KOPIETEST\restoreall.sql") -eq 0 -and (Uruchom-Sql "$f\KOPIETEST\setrecovery.sql") -eq 0 -and (Odcisk 'd') -eq $wz) "kody $k $k2 $script:Wyjscie"
+Sprawdz 'restoreall.sql bierze ostatnią kopię, nie tę z datą z przyszłości' ((Uruchom-Sql "$f\KOPIETEST\restoreall.sql") -eq 0 -and (Odcisk 'd') -eq $wz) "kody $k $k2 $script:Wyjscie"
 Usun-Bazy
 
 "-- pliki kopii znikają albo się psują"

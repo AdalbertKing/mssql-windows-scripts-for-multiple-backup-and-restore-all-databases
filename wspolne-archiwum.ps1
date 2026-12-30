@@ -133,7 +133,7 @@ function Get-FolderDrugi($Ust, [string]$Folder) { $Ust.ArchiwumDrugie + $Folder.
 function Save-Wpis($Ust, $Wpis) {
   $d = $Wpis | Select-Object * -ExcludeProperty Folder
   Write-Json (Join-Path $Wpis.Folder 'kopia.json') $d
-  if ($Ust.ArchiwumDrugie) {
+  if ($Ust.ArchiwumDrugie -and -not (Test-MiejsceArchiwum $Ust.ArchiwumDrugie)) {
     $f2 = Get-FolderDrugi $Ust $Wpis.Folder
     if ([IO.Directory]::Exists($f2)) { Write-Json (Join-Path $f2 'kopia.json') $d }
   }
@@ -154,7 +154,7 @@ function Write-Spis($Ust) {
   if (-not $w.Count) { return }
   $t = ($w | ConvertTo-Csv -NoTypeInformation -Delimiter ';') -join "`r`n"
   Write-Plik $plik $t
-  if ($Ust.ArchiwumDrugie -and [IO.Directory]::Exists($Ust.ArchiwumDrugie)) { Write-Plik (Join-Path $Ust.ArchiwumDrugie 'spis.csv') $t }
+  if ($Ust.ArchiwumDrugie -and -not (Test-MiejsceArchiwum $Ust.ArchiwumDrugie)) { Write-Plik (Join-Path $Ust.ArchiwumDrugie 'spis.csv') $t }
 }
 
 # $Kopie: opisy (Plik, Rodzaj, Start, Guid, Podstawa, Pliki), $Pliki: ich pełne ścieżki
@@ -220,7 +220,7 @@ function Get-SkryptArchiwum($Wpis, [string]$Cel, [string]$Zrodlo, [string]$Folde
   $poz = [pscustomobject]@{ Cel = $Cel; Opis = "$(Format-Komentarz $Wpis.Baza): stan z $((Get-Lokalnie $Wpis.Dane).ToString('yyyy-MM-dd HH:mm:ss'))"; Kopie = $kopie }
   $n = "ARCHIWUM. Baza $(Format-Komentarz $Wpis.Baza), kopia z SQL $($Wpis.WersjaSql). Potrzebny SQL w tej samej lub nowszej wersji.`n1. Rozpakuj kopia.zip do folderu na serwerze SQL i wpisz go w @zrodlo.`n2. Ustaw @folder na pliki bazy. Inna nazwa: zamien w calym pliku $(Format-Komentarz (Format-Nazwa $Cel)) i $(Format-Komentarz (Format-Tekst $Cel))."
   $d = "DECLARE @zrodlo nvarchar(260) = $(Format-Tekst $Zrodlo);    -- folder z rozpakowanymi plikami .bak`r`nIF @zrodlo = N'' BEGIN RAISERROR(N'Wpisz folder w @zrodlo.', 16, 1); RETURN; END"
-  Get-SkryptRestore @($poz) $n $Folder $true $d
+  Get-SkryptRestore @($poz) $n $Folder $d
 }
 
 function Test-WpisArchiwum($Ust, $Wpis, [bool]$ZapiszDate = $true) {

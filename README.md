@@ -9,7 +9,7 @@ After each run you get ready-made SQL scripts that restore what was just backed 
 - Every backup is made `WITH CHECKSUM` and checked with `RESTORE VERIFYONLY` before it counts.
 - Before a differential, the script checks that its base is our own full backup, not one made by another program.
 - Retention removes only whole, superseded sets, after the new full backup has been verified.
-- `restoreall.sql` + `setrecovery.sql` for the whole instance, `restore.sql` per database, `restore-proba.sql` for a test restore under another name.
+- `restoreall.sql` for the whole instance, `restore.sql` per database, `restore-proba.sql` for a test restore under another name.
 - Long-term archive for databases no longer in use, and a one-time import of raw mdf/ldf files.
 - Windows authentication only: no passwords in files. The task runs as SYSTEM and limits its SQL session to backup rights.
 
