@@ -48,6 +48,7 @@ Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest
 | wszystkie bazy | `restoreall.sql`, potem `setrecovery.sql` |
 | inny dzień, nazwa, miejsce | `gensql.ps1`, przykład niżej |
 
+- Inna nazwa bazy w `gensql.ps1` wymaga `-Folder`. Bez niego skrypt odmawia, bo wskazywałby pliki oryginalnej bazy.
 - Gdy baza istnieje, skrypt odmawia. Żeby ją nadpisać, zmień na górze `@nadpisz bit = 0` na `1`.
 - Inny serwer, inne dyski: wpisz folder w `@folder`. Musi istnieć, a usługa SQL musi mieć tam prawo zapisu.
 - Przy sqlcmd dodaj `-x`. Bez tego nazwa bazy zawierająca `$(...)` byłaby czytana jako zmienna.

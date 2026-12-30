@@ -57,6 +57,8 @@ $rz = @($dawna.Kopie | Where-Object Rodzaj -eq 'roznicowa' | Sort-Object Start)
 $g = & "$Repo\gensql.ps1" -Konfiguracja $konf -Baza 'zwykla' -Data ((Get-Lokalnie $rz[0].Start).AddMilliseconds(5).ToString('yyyy-MM-dd HH:mm:ss.fff')) -JakoNazwa "inna 'nazwa']" -Folder "$T\proba" -Wyjscie "$T\gensql.sql" | Out-String
 $kod = Uruchom-Sql "$T\gensql.sql"
 Sprawdz 'gensql: starszy stan pod inną nazwą' ($kod -eq 0 -and (Odcisk "inna 'nazwa']") -match '^220:') "$g $($script:Wyjscie)"
+$g = ''; try { [void](& "$Repo\gensql.ps1" -Konfiguracja $konf -Baza 'zwykla' -JakoNazwa 'inna' -Wyjscie "$T\gensql_odmowa.sql") } catch { $g = "$_" }
+Sprawdz 'gensql: inna nazwa bez folderu: odmowa, brak pliku' ($g -match '-Folder' -and -not (Test-Path "$T\gensql_odmowa.sql")) $g
 [void](Sql "DROP DATABASE [inna 'nazwa']]]")
 foreach ($b in $bazy) { [void](Sql "DROP DATABASE $(Format-Nazwa (Get-NazwaProby $b))") }
 
