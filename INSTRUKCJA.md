@@ -124,6 +124,8 @@ tę daje tylko `-SprawdzKomplet`, niżej.
 
 - Tylko to polecenie mówi, że komplet można usunąć (kod 0). Sprawdza w tej chwili wszystkie miejsca archiwum i porównuje sumy plików kompletu
   z zawartością ZIP. Cokolwiek się nie zgadza, dysk jest odłączony albo trwa kopia: kod 2 i brak zgody. Samo niczego nie usuwa.
+- W folderze kompletu nie może być niczego obcego: podfolderu, archiwum ani pliku, którego nie ma w opisie kompletu.
+- Gdy w komplecie brakuje pliku, `-DodajKomplet` i `-SprawdzKomplet` odmawiają, dopóki go nie przywrócisz.
 - `-DodajKomplet` robi tę samą kontrolę na końcu. Przy odłączonym drugim miejscu zapisuje główne, kończy się kodem 1 i zgody nie daje.
 - Nocny bieg nie ogląda archiwum, więc zgody nie daje nigdy: podaje tylko, kiedy komplet archiwizowano, i to polecenie.
 - Zgoda dotyczy jednego, wymienionego folderu. Foldery obok mogą być jedynymi kopiami innej bazy o tej samej nazwie.

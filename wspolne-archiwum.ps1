@@ -237,6 +237,11 @@ function Test-WpisArchiwum($Ust, $Wpis, [bool]$ZapiszDate = $true) {
 function Get-DoArchiwum($Komplet) { @(Get-Pelna $Komplet) + @(Get-Roznicowa $Komplet | Where-Object { $_ }) }
 function Test-DoUsuniecia($Ust, $Komplet) {
   if ($Komplet.Brakuje.Count) { return "w komplecie brakuje plików: $($Komplet.Brakuje -join ', ')" }
+  # W usuwanym folderze może być tylko to, co wymienia opis kompletu. Każdy podfolder oznacza odmowę: tak wychodzi na jaw archiwum
+  # w środku, także pod inną literą dysku albo przez dowiązanie. Obcy .bak może być jedyną kopią nowszego stanu.
+  $znane = @($Komplet.Kopie | ForEach-Object { $_.Plik }) + @('komplet.json','restore.sql','restore-proba.sql' | ForEach-Object { $_; "$_.nowy" })
+  $obce = @([IO.Directory]::GetFileSystemEntries($Komplet.Folder) | Where-Object { [IO.Directory]::Exists($_) -or [IO.Path]::GetFileName($_) -notin $znane } | ForEach-Object { [IO.Path]::GetFileName($_) })
+  if ($obce.Count) { return "w folderze jest coś, czego nie ma w opisie kompletu: $($obce -join ', ')" }
   $z = @(Get-DoArchiwum $Komplet)
   $sumy = @($z | ForEach-Object { Get-SumaPliku (Join-Path $Komplet.Folder $_.Plik) }) -join ','
   $w = @(Get-WpisyArchiwum $Ust.Archiwum | Where-Object { $_.Baza -ceq $Komplet.Baza -and $_.Dane -eq $z[-1].Start -and (@($_.Kopie | ForEach-Object { $_.Sha256 }) -join ',') -eq $sumy })

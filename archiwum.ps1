@@ -44,6 +44,9 @@ function Open-Komplet([string]$Folder) {
   if (-not $d.StartsWith("$f\", [StringComparison]::OrdinalIgnoreCase)) { throw "Komplet musi leżeć w $f" }
   $k = @(Get-Komplety (Split-Path $d) | Where-Object { $_.Folder -eq $d -and $_.Dobry })
   if (-not $k.Count) { throw "To nie jest sprawdzony komplet: $d" }
+  # Przed jakimkolwiek zapisem: Get-Komplety pomija brakujące pliki, więc Save-Komplet zatarłby ślad po nich
+  if ($k[0].Brakuje.Count) { throw "W komplecie brakuje plików: $($k[0].Brakuje -join ', '). Przywróć je. Nie usuwaj: $d" }
+  foreach ($m in $ust.Archiwum, $ust.ArchiwumDrugie) { if ($m -and ([IO.Path]::GetFullPath($m).TrimEnd('\') + '\').StartsWith("$d\", [StringComparison]::OrdinalIgnoreCase)) { throw "Archiwum $m leży w tym komplecie. Nie usuwaj: $d" } }
   $k[0]
 }
 # Jedyne miejsce, które mówi, że komplet można usunąć. Zgoda nie jest zapisywana: wynika z kontroli zrobionej teraz

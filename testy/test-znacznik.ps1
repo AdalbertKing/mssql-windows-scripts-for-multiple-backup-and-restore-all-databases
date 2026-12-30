@@ -1,5 +1,6 @@
 ﻿# Zgoda na ręczne usunięcie kompletu: tylko z bieżącej kontroli archiwum we wszystkich skonfigurowanych miejscach.
 # Zakłada i usuwa tylko własne bazy, innych nie rusza. Kompletów nie kasuje.
+param([string[]]$Czesc = @('zgoda', 'granice'))
 . (Join-Path $PSScriptRoot 'pomoc.ps1')
 . (Join-Path $Repo 'wspolne-archiwum.ps1')
 $tag = "zn_$(Get-Date -Format HHmmss)"; $cudze = @(Sql 'SELECT name FROM sys.databases WHERE database_id > 4' | ForEach-Object { [string]$_.name })
@@ -34,6 +35,7 @@ function Kontrola([string]$Tryb, [string]$Opis, [int]$Ma) {
 }
 function Bit([string]$p) { $b = [IO.File]::ReadAllBytes($p); $i = [int]($b.Length / 2); $b[$i] = $b[$i] -bxor 1; [IO.File]::WriteAllBytes($p, $b) }   # drugie wywołanie cofa
 try {
+  if ($Czesc -contains 'zgoda') {
   '-- drugie miejsce odłączone'
   Znikajaca 'dwa' $true 2
   [IO.Directory]::Move($a2, "${a2}_odlaczone")
@@ -122,10 +124,41 @@ try {
   Sprawdz 'zgoda wyłącza komplet nowej bazy' (($script:Wyjscie -replace '\r?\n', '').Contains("Zgoda nie obejmuje folderów obok: $(Split-Path $nowy -Leaf)")) $script:Wyjscie
   $folder = $nowy; Odmowa 'komplet nowej bazy' 'nie ma dokładnie tych plików'
 
+  }
+  if ($Czesc -contains 'granice') {
+  '-- F4: archiwum wewnątrz usuwanego kompletu'
+  Znikajaca 'wewn' $false
+  $konf = Nowa-Konfiguracja $n @{ Pomin = $cudze; Archiwum = "$folder\archiwum" }; [void](Arch -Zaloz)
+  $k = Arch -DodajKomplet $folder
+  Sprawdz "-DodajKomplet, jedyne archiwum w środku: kod $k, nic nie zapisane" ($k -eq 2 -and $script:Wyjscie -notmatch $zgoda -and @(Get-ChildItem "$folder\archiwum" -Recurse -Filter kopia.zip).Count -eq 0) $script:Wyjscie
+  Odmowa 'jedyne archiwum w środku' 'leży w tym komplecie'
+  $konf = Nowa-Konfiguracja $n @{ Pomin = $cudze; Archiwum = "$($folder.ToUpper())\x\..\archiwum\" }
+  Odmowa 'ta sama ścieżka inaczej zapisana' 'leży w tym komplecie'
+  $konf = Nowa-Konfiguracja $n @{ Pomin = $cudze; Archiwum = $a1; ArchiwumDrugie = "$folder\archiwum" }
+  Odmowa 'drugie miejsce w środku' 'leży w tym komplecie'
+  $script:lit = @('R', 'S', 'U', 'V' | Where-Object { -not [IO.Directory]::Exists("${_}:\") })[0]; & subst.exe "${lit}:" $folder
+  $konf = Nowa-Konfiguracja $n @{ Pomin = $cudze; Archiwum = "${lit}:\archiwum" }
+  $k = Arch -DodajKomplet $folder
+  Sprawdz "-DodajKomplet, archiwum w środku pod inną literą dysku: kod $k, bez zgody" ($k -eq 2 -and $script:Wyjscie -notmatch $zgoda) $script:Wyjscie
+  Odmowa 'archiwum w środku pod inną literą dysku' 'czego nie ma w opisie'
+
+  '-- F5: brakująca różnicowa przed pierwszym -DodajKomplet'
+  Znikajaca 'brak' $false
+  $r = (Komplety $f $n)[-1].Kopie[-1].Plik; $poza = "$T\$n.bak"; [IO.File]::Move("$folder\$r", $poza); $opis = (Get-FileHash "$folder\komplet.json").Hash
+  $k = Arch -DodajKomplet $folder
+  Sprawdz "-DodajKomplet: kod $k, odmowa przed archiwizacją" ($k -eq 2 -and $script:Wyjscie -match 'brakuje plików' -and @(Get-WpisyArchiwum $a1).Count -eq 0) $script:Wyjscie
+  Sprawdz 'opis kompletu bez zmian' ((Get-FileHash "$folder\komplet.json").Hash -eq $opis)
+  Odmowa 'nadal brakuje różnicowej' 'brakuje plików'
+  [IO.File]::Move($poza, "$folder\$r"); Odmowa 'plik wrócił, archiwum jeszcze nie ma' 'nie ma dokładnie tych plików'
+  $k = Arch -DodajKomplet $folder
+  Sprawdz "po przywróceniu -DodajKomplet: kod $k, zgoda, w archiwum pełna i różnicowa" ($k -eq 0 -and $script:Wyjscie -match $zgoda -and @(Get-WpisyArchiwum $a1)[0].Kopie.Count -eq 2) $script:Wyjscie
+  [IO.File]::Copy("$folder\$r", "$folder\roznicowa_2099-01-01_000000.bak"); Odmowa 'różnicowa, której nie ma w opisie' 'czego nie ma w opisie'
+  }
+
   '-- ochrona cudzych baz'
   if ($cudze.Count) { $e = try { Usun-Bazy; '' } catch { "$($_.Exception.Message)" }; Sprawdz 'Usun-Bazy odmawia' ($e -match 'nic nie skasowano') $e }
   else { '  NOT RUN: na instancji nie ma cudzych baz' }
 }
-finally { foreach ($x in $moje) { [void](Sql "IF DB_ID(@n) IS NOT NULL DROP DATABASE $(Format-Nazwa $x)" @{ n = $x }) } }
+finally { if ($lit) { & subst.exe "${lit}:" /D }; foreach ($x in $moje) { [void](Sql "IF DB_ID(@n) IS NOT NULL DROP DATABASE $(Format-Nazwa $x)" @{ n = $x }) } }
 Sprawdz 'cudze bazy nadal ONLINE' (@($cudze | Where-Object { -not @(Sql 'SELECT 1 AS x FROM sys.databases WHERE name = @n AND state = 0' @{ n = $_ }).Count }).Count -eq 0)
 Koniec
