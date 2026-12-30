@@ -194,8 +194,10 @@ Próbne odtworzenie z archiwum wymaga roli sysadmin. Gdy zadanie `archiwum` jej 
 Kopii dziennika transakcji (baza w modelu FULL dostaje ostrzeżenie), kopii zdalnych instancji, poczty.
 `RESTORE VERIFYONLY` nie dowodzi, że dane są dobre: raz na jakiś czas zrób próbę odtworzenia.
 
+Niesprawdzone: udział sieciowy jako miejsce archiwum, wersje SQL inne niż 2019, grupy dostępności, FILESTREAM.
+
 ## Testy
 
 `testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1`, `test-dysk.ps1`, `test-audyt.ps1` działają tylko na niej
-i **usuwają z niej wszystkie bazy użytkownika**. `test-system.ps1` (administrator) sprawdza zadanie na koncie SYSTEM.
-`test-uprawnienia.ps1` zakłada i usuwa tylko własne bazy.
+i **usuwają z niej wszystkie bazy użytkownika**; odmawiają, gdy są tam bazy spoza testów. `test-system.ps1` (administrator) sprawdza zadanie na koncie SYSTEM.
+`test-uprawnienia.ps1` i `test-znacznik.ps1` zakładają i usuwają tylko własne bazy.
