@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 # Jednorazowy import surowych plików mdf/ldf do archiwum. TYLKO na testowym SQL, nigdy na serwerze klienta.
 # Pracuje na kopiach plików; źródło jest tylko czytane. Nieudane bazy trafiają do raportu.
-# Kod wyjścia: 0 wszystkie zaliczone, 2 coś niezaliczone.
+# Kod wyjścia: 0 wszystkie zaliczone, 1 zaliczone, ale bez kopii w drugim miejscu archiwum, 2 coś niezaliczone.
 param(
   [Parameter(Mandatory)][string]$Konfiguracja,   # Instancja testowa, FolderProby, Archiwum
   [Parameter(Mandatory)][string]$Zrodlo,         # folder z kopiami plików mdf/ldf
@@ -16,6 +16,10 @@ if (-not $ust.Archiwum -or -not $ust.FolderProby) { throw 'Potrzebne ustawienia 
 $Zrodlo = [IO.Path]::GetFullPath($Zrodlo).TrimEnd('\')
 foreach ($x in $ust.FolderProby, $ust.Archiwum) { if ("$x\".StartsWith("$Zrodlo\", [StringComparison]::OrdinalIgnoreCase)) { throw "Folder roboczy leży w źródle: $x" } }
 $brak = Test-MiejsceArchiwum $ust.Archiwum; if ($brak) { throw "Archiwum niedostępne: $brak" }
+$bezDrugiego = if ($ust.ArchiwumDrugie) { Test-MiejsceArchiwum $ust.ArchiwumDrugie }
+if ($bezDrugiego) { "UWAGA: drugie miejsce archiwum niedostępne: $bezDrugiego. Nie usuwaj plików źródłowych. Po podłączeniu: archiwum.ps1 -Uzupelnij"; $ust.ArchiwumDrugie = '' }
+# Pliki bazy, które są poza folderem roboczym, czyli nie są naszą kopią
+function Get-PlikiPoza([string]$Baza, [string]$Folder) { Invoke-Sql $pol 'SELECT physical_name AS p FROM sys.master_files WHERE database_id = DB_ID(@b)' @{ b = $Baza } | ForEach-Object { [string]$_.p } | Where-Object { -not $_.StartsWith("$Folder\", [StringComparison]::OrdinalIgnoreCase) } }
 $pol = Connect-Sql $ust.Instancja
 $wyniki = @()
 
@@ -48,27 +52,37 @@ foreach ($m in [IO.Directory]::GetFiles($Zrodlo, '*.mdf') | Sort-Object) {
     $wBazie = @(Invoke-Sql $pol "DBCC CHECKPRIMARYFILE ($(Format-Tekst $kopie[0]), 3) WITH NO_INFOMSGS")
     $sciezki = @($wBazie | ForEach-Object { ([string]$_.filename).Trim() })
     if ($wBazie.Count -gt 2) { throw "Baza ma $($wBazie.Count) pliki, import obsługuje mdf i jeden dziennik: $($sciezki -join ', ')" }
-    if (-not $ldf.Count) { foreach ($s in $sciezki) { if ($s -match '\.ldf$' -and [IO.File]::Exists($s)) { throw "Brak kopii dziennika, a pod oryginalną ścieżką leży plik $s. Skopiuj go do źródła." } } }
+    # Bez kopii dziennika SQL szuka go pod zapisaną ścieżką. Pytany jest sam SQL, bo to jego konto otwiera plik, a rozszerzenie jest dowolne.
+    if ($wBazie.Count -gt $kopie.Count) {
+      foreach ($s in @($wBazie | Where-Object { [int]$_.fileid -ne 1 } | ForEach-Object { ([string]$_.filename).Trim() })) {
+        if ([IO.File]::Exists($s) -or [int]@(Invoke-Sql $pol 'EXEC master.sys.xp_fileexist @p' @{ p = $s })[0][0]) { throw "Brak kopii dziennika, a pod oryginalną ścieżką leży plik $s. Skopiuj dziennik do źródła jako ${n}_log.ldf, a oryginał przenieś w inne miejsce." }
+      }
+    }
     # Data danych: ostatnia zmiana pliku mdf w źródle
     $dane = [IO.File]::GetLastWriteTimeUtc($m).ToString('o')
     $pliki = @($kopie | ForEach-Object { "(FILENAME = $(Format-Tekst $_))" }) -join ', '
     [void](Invoke-Sql $pol "CREATE DATABASE $(Format-Nazwa $tym) ON $pliki FOR ATTACH")
-    $poza = @(Invoke-Sql $pol 'SELECT physical_name AS p FROM sys.master_files WHERE database_id = DB_ID(@b)' @{ b = $tym } | ForEach-Object { [string]$_.p } | Where-Object { -not $_.StartsWith("$f\", [StringComparison]::OrdinalIgnoreCase) })
-    if ($poza.Count) {
-      # Odłączenie, nigdy DROP: te pliki nie są kopią
-      [void](Invoke-Sql $pol 'EXEC sys.sp_detach_db @b' @{ b = $tym })
-      throw "SQL otworzył pliki spoza folderu roboczego, baza odłączona: $($poza -join ', ')"
-    }
+    $poza = @(Get-PlikiPoza $tym $f)
+    if ($poza.Count) { throw "SQL otworzył pliki spoza folderu roboczego: $($poza -join ', ')" }
     [void](Invoke-Sql $pol "DBCC CHECKDB ($(Format-Tekst $tym)) WITH NO_INFOMSGS")
     $w = Add-DoArchiwumZBazy $pol $ust $tym $Firma "import: $m" $dane $n
     $wynik.folder = $w.Folder
     Invoke-ProbaArchiwum $pol $ust $w
-    $wynik.wynik = 'ZALICZONA'
+    if ($ust.ArchiwumDrugie) { [void](Copy-DoDrugiego $ust $w) }
+    $wynik.wynik = if ($bezDrugiego) { 'BEZ DRUGIEGO' } else { 'ZALICZONA' }
   } catch { $wynik.komunikat = Get-BladSql $_ }
   finally {
-    if ($pol.State -ne 'Open') { $pol.Open() }
-    try { [void](Invoke-Sql $pol "IF DB_ID($(Format-Tekst $tym)) IS NOT NULL DROP DATABASE $(Format-Nazwa $tym)") } catch { $wynik.komunikat += " | sprzątanie: $(Get-BladSql $_)" }
-    if ([IO.Directory]::Exists($f)) { try { [IO.Directory]::Delete($f, $true) } catch { $wynik.komunikat += " | sprzątanie: $($_.Exception.Message)" } }
+    # DROP kasuje pliki, więc tylko gdy wszystkie są naszą kopią. Inaczej samo odłączenie, a gdy i ono się nie uda, wszystko zostaje.
+    $czysto = $false
+    try {
+      $jest = { @(Invoke-Sql $pol 'SELECT 1 AS x FROM sys.databases WHERE name = @b' @{ b = $tym }).Count }
+      if (& $jest) {
+        if (@(Get-PlikiPoza $tym $f).Count) { [void](Invoke-Sql $pol 'EXEC sys.sp_detach_db @b' @{ b = $tym }) } else { [void](Invoke-Sql $pol "DROP DATABASE $(Format-Nazwa $tym)") }
+      }
+      $czysto = -not (& $jest)
+    } catch { $wynik.komunikat += " | sprzątanie: $(Get-BladSql $_)" }
+    if (-not $czysto) { $wynik.wynik = 'BLAD'; $wynik.komunikat += " | baza $tym i folder $f zostają, sprawdź ręcznie; nie używaj DROP, jeśli któryś plik bazy leży poza tym folderem" }
+    elseif ([IO.Directory]::Exists($f)) { try { [IO.Directory]::Delete($f, $true) } catch { $wynik.komunikat += " | sprzątanie: $($_.Exception.Message)" } }
   }
   $wyniki += $wynik
   "$($wynik.wynik) $n $($wynik.komunikat)"
@@ -77,5 +91,6 @@ $pol.Dispose()
 $braki = @(Write-Spis $ust); $braki
 Write-Plik $Raport (($wyniki | ConvertTo-Csv -NoTypeInformation -Delimiter ';') -join "`r`n")
 $zle = @($wyniki | Where-Object wynik -eq 'BLAD').Count
-"Zaliczone: $(@($wyniki | Where-Object wynik -eq 'ZALICZONA').Count), błędy: $zle. Raport: $Raport"
-exit $(if ($zle -or $braki.Count) { 2 } else { 0 })
+$bez = @($wyniki | Where-Object wynik -eq 'BEZ DRUGIEGO').Count
+"Zaliczone: $(@($wyniki | Where-Object wynik -eq 'ZALICZONA').Count), $(if ($bezDrugiego) { "zaliczone bez drugiego miejsca: $bez, " })błędy: $zle. Raport: $Raport"
+exit $(if ($zle -or $braki.Count) { 2 } elseif ($bezDrugiego) { 1 } else { 0 })

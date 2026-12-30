@@ -110,7 +110,7 @@ function Get-NazwaFolderu([string]$Baza) {
   $n = $s.ToString()
   if ($n -match '[. ]$') { $n = $n.Substring(0, $n.Length - 1) + ('%{0:X2}' -f [int]$n[$n.Length - 1]) }
   if ($n -match '^ ') { $n = '%20' + $n.Substring(1) }
-  if ($n -match '^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)' -or $n -in 'restoreall.sql','restoreall-brakujace.sql','setrecovery.sql','STAN.json','spis.csv','.blokada') {
+  if ($n -match '^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)' -or $n -in 'restoreall.sql','restoreall-brakujace.sql','STAN.json','spis.csv','.blokada') {
     $n = ('%{0:X2}' -f [int]$n[0]) + $n.Substring(1)
   }
   if ($n.Length -gt 80) { $n = $n.Substring(0, 70).TrimEnd(' ', '.') + '~' + (Get-Skrot $Baza) }
@@ -252,11 +252,13 @@ function Get-Roznicowa($Komplet, [DateTime]$Do = [DateTime]::MaxValue) {
 
 # Kasuje tylko pliki, które zna. Gdy w folderze leży coś obcego, folder zostaje.
 function Remove-Komplet($Komplet) {
-  $d = $Komplet.Folder
+  $d = $Komplet.Folder; $gotowy = $Komplet.Stan -eq 'gotowy'; $znane = @($Komplet.Kopie | ForEach-Object { $_.Plik })
   if (-not [IO.File]::Exists((Join-Path $d 'komplet.json'))) { throw "To nie jest komplet kopii: $d" }
   # Przerwane kasowanie dokończy następny bieg
   $Komplet.Stan = 'usuwany'; Save-Komplet $Komplet
   foreach ($f in [IO.Directory]::GetFiles($d)) {
+    # Kopia, której nie ma w opisie (bieg przerwany tuż po zapisie), może być jedynym takim punktem: zostaje
+    if ($gotowy -and $f.EndsWith('.bak') -and [IO.Path]::GetFileName($f) -notin $znane) { continue }
     if ([IO.Path]::GetFileName($f) -match '^(pelna\.bak|roznicowa_[\d_-]+\.bak|restore\.sql|restore-proba\.sql)(\.tmp|\.nowy)?$') { [IO.File]::Delete($f) }
   }
   $obce = @([IO.Directory]::GetFileSystemEntries($d) | Where-Object { [IO.Path]::GetFileName($_) -notin 'komplet.json','komplet.json.nowy' })
@@ -267,16 +269,21 @@ function Remove-Komplet($Komplet) {
 
 # ---------- skrypty odtworzenia ----------
 
-# Fragment T-SQL odtwarzający jedną bazę. Zmienne @nadpisz, @folder, @blad, @zle, @p1..@pN deklaruje wołający.
+# Fragment T-SQL odtwarzający jedną bazę. Zmienne @nadpisz, @folder, @blad, @dostep, @zle, @p1..@pN deklaruje wołający.
+# RECOVERY jest tylko tutaj, po udanej pełnej i różnicowej tej samej bazy. Po błędzie baza zostaje w RESTORING, a nie w starszym stanie.
 # $Kopie: tablica obiektów { Wyrazenie = 'N''ścieżka''' ; Pliki = ... } - pełna, opcjonalnie różnicowa.
-function Get-BlokRestore([string]$Cel, $Kopie, [bool]$Recovery) {
+function Get-BlokRestore([string]$Cel, $Kopie) {
   $nz = Format-Nazwa $Cel; $tx = Format-Tekst $Cel; $kod = Get-NazwaFolderu $Cel
   $s = New-Object Collections.Generic.List[string]
-  $s.Add("SET @blad = 0;")
+  $s.Add("SET @blad = 0; SET @dostep = NULL;")
   $s.Add("IF DB_ID($tx) IS NOT NULL AND @nadpisz = 0")
   $s.Add("BEGIN SET @blad = 1; RAISERROR(N'Baza %s istnieje. Zeby ja nadpisac, zmien na gorze @nadpisz = 0 na 1.', 16, 1, $tx); END")
   $s.Add("ELSE IF DB_ID($tx) IS NOT NULL AND EXISTS (SELECT 1 FROM sys.databases WHERE name = $tx AND state = 0)")
-  $s.Add("BEGIN EXEC(" + (Format-Tekst "ALTER DATABASE $nz SET SINGLE_USER WITH ROLLBACK IMMEDIATE;") + "); IF @@ERROR <> 0 SET @blad = 1; END")
+  # Tryb dostępu zmieniany jest i cofany tylko wtedy, gdy zmienił go ten skrypt
+  $s.Add("BEGIN")
+  $s.Add("  SELECT @dostep = user_access FROM sys.databases WHERE name = $tx;")
+  $s.Add("  IF @dostep <> 1 BEGIN EXEC(" + (Format-Tekst "ALTER DATABASE $nz SET SINGLE_USER WITH ROLLBACK IMMEDIATE;") + "); IF @@ERROR <> 0 SET @blad = 1; END")
+  $s.Add("END")
   $znane = @(); $nr = 0
   foreach ($k in $Kopie) {
     $nr++
@@ -301,19 +308,19 @@ function Get-BlokRestore([string]$Cel, $Kopie, [bool]$Recovery) {
     }
     $s.Add("  IF @@ERROR <> 0 SET @blad = 1;"); $s.Add('END')
   }
-  if ($Recovery) { $s.Add("IF @blad = 0 BEGIN RESTORE DATABASE $nz WITH RECOVERY; IF @@ERROR <> 0 SET @blad = 1; END") }
+  $s.Add("IF @blad = 0 BEGIN RESTORE DATABASE $nz WITH RECOVERY; IF @@ERROR <> 0 SET @blad = 1; END")
   $s.Add("IF @blad = 1")
   $s.Add("BEGIN")
   $s.Add("  SET @zle = @zle + $tx + N'; ';")
-  $s.Add("  IF EXISTS (SELECT 1 FROM sys.databases WHERE name = $tx AND state = 0 AND user_access = 1)")
-  $s.Add("    EXEC(" + (Format-Tekst "ALTER DATABASE $nz SET MULTI_USER;") + ");")
+  $s.Add("  IF @dostep <> 1 AND EXISTS (SELECT 1 FROM sys.databases WHERE name = $tx AND state = 0 AND user_access = 1)")
+  $s.Add("  BEGIN IF @dostep = 0 EXEC(" + (Format-Tekst "ALTER DATABASE $nz SET MULTI_USER;") + ") ELSE EXEC(" + (Format-Tekst "ALTER DATABASE $nz SET RESTRICTED_USER;") + "); END")
   $s.Add("END")
   $s.Add('')
   $s -join "`r`n"
 }
 
 # Cały skrypt. $Pozycje: { Cel; Opis; Kopie }
-function Get-SkryptRestore($Pozycje, [string]$Naglowek, [string]$Folder, [bool]$Recovery, [string]$Dodatek = '') {
+function Get-SkryptRestore($Pozycje, [string]$Naglowek, [string]$Folder, [string]$Dodatek = '') {
   $ile = 1; foreach ($p in $Pozycje) { foreach ($k in $p.Kopie) { $ile = [Math]::Max($ile, @($k.Pliki).Count) } }
   $s = New-Object Collections.Generic.List[string]
   foreach ($l in $Naglowek -split "`r?`n") { $s.Add('-- ' + $l) }
@@ -323,15 +330,15 @@ function Get-SkryptRestore($Pozycje, [string]$Naglowek, [string]$Folder, [bool]$
   $f = if ($Folder) { Format-Tekst $Folder } else { 'NULL' }
   $s.Add("DECLARE @folder nvarchar(260) = $f;    -- folder plikow bazy; NULL = miejsca oryginalne")
   if ($Dodatek) { $s.Add($Dodatek) }
-  $s.Add("DECLARE @blad bit, @zle nvarchar(max) = N'', @plik nvarchar(400);")
+  $s.Add("DECLARE @blad bit, @dostep tinyint, @zle nvarchar(max) = N'', @plik nvarchar(400);")
   $s.Add('DECLARE ' + ((1..$ile | ForEach-Object { "@p$_ nvarchar(400)" }) -join ', ') + ';')
   $s.Add('')
   foreach ($p in $Pozycje) {
     foreach ($l in $p.Opis -split "`r?`n") { $s.Add('-- ' + $l) }
-    $s.Add((Get-BlokRestore $p.Cel $p.Kopie $Recovery))
+    $s.Add((Get-BlokRestore $p.Cel $p.Kopie))
   }
   $s.Add("IF @zle <> N'' RAISERROR(N'NIEODTWORZONE: %s', 16, 1, @zle);")
-  $s.Add("ELSE PRINT N'" + $(if ($Recovery) { 'GOTOWE.' } else { 'GOTOWE. Teraz uruchom setrecovery.sql.' }) + "';")
+  $s.Add("ELSE PRINT N'GOTOWE.';")
   $s -join "`r`n"
 }
 
@@ -350,13 +357,3 @@ function Get-Pozycja($Komplet, [string]$Cel, [DateTime]$Do = [DateTime]::MaxValu
 }
 
 function Get-NazwaProby([string]$Baza) { $(if ($Baza.Length -gt 122) { $Baza.Substring(0, 122) } else { $Baza }) + '_PROBA' }
-
-function Get-SkryptSetRecovery([string[]]$Bazy) {
-  $s = New-Object Collections.Generic.List[string]
-  $s.Add('-- Ostatni krok po restoreall.sql: przelacza odtworzone bazy w stan RECOVERY.')
-  $s.Add('SET NOCOUNT ON;')
-  foreach ($b in $Bazy) {
-    $s.Add("IF EXISTS (SELECT 1 FROM sys.databases WHERE name = $(Format-Tekst $b) AND state = 1) RESTORE DATABASE $(Format-Nazwa $b) WITH RECOVERY;")
-  }
-  $s -join "`r`n"
-}

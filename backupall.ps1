@@ -90,11 +90,52 @@ function New-Pelna($Polaczenie, $Ust, $Baza, [string]$FolderBazy, $Poprzedni, [s
 function Select-Opis($o, [int]$Nr) { [pscustomobject]@{ Nr = $Nr; Plik = $o.Plik; Rodzaj = $o.Rodzaj; Start = $o.Start; Guid = $o.Guid; Podstawa = $o.Podstawa; Rozmiar = $o.Rozmiar; Pliki = $o.Pliki } }
 
 function Write-SkryptyBazy($Ust, $Komplet) {
+  if ($Komplet.Baza -in 'master','msdb') { return }   # odtwarza się je inaczej, zwykły skrypt byłby szkodliwy
   $n = "Odtworzenie bazy $(Format-Komentarz $Komplet.Baza) z instancji $($Komplet.Instancja), SQL $($Komplet.WersjaSql)."
-  Write-Sql (Join-Path $Komplet.Folder 'restore.sql') (Get-SkryptRestore @(Get-Pozycja $Komplet $Komplet.Baza) $n '' $true)
+  Write-Sql (Join-Path $Komplet.Folder 'restore.sql') (Get-SkryptRestore @(Get-Pozycja $Komplet $Komplet.Baza) $n '')
   if ($Ust.FolderProby) {
     $c = Get-NazwaProby $Komplet.Baza
-    Write-Sql (Join-Path $Komplet.Folder 'restore-proba.sql') (Get-SkryptRestore @(Get-Pozycja $Komplet $c) "PROBA. $n" $Ust.FolderProby $true)
+    Write-Sql (Join-Path $Komplet.Folder 'restore-proba.sql') (Get-SkryptRestore @(Get-Pozycja $Komplet $c) "PROBA. $n" $Ust.FolderProby)
+  }
+}
+
+# Czy z kompletu naprawdę da się korzystać: czyta pełną i ostatnią różnicową. Zwraca powód albo pusty tekst.
+function Test-KompletSql($Polaczenie, $Komplet) {
+  if ($Komplet.Brakuje.Count) { return "brakuje plików: $($Komplet.Brakuje -join ', ')" }
+  foreach ($c in @(Get-Pelna $Komplet) + @(Get-Roznicowa $Komplet | Where-Object { $_ })) {
+    try { [void](Invoke-Sql $Polaczenie 'RESTORE VERIFYONLY FROM DISK = @p WITH CHECKSUM' @{ p = (Join-Path $Komplet.Folder $c.Plik) }) }
+    catch {
+      $b = Get-BladSql $_
+      if ($c.Rodzaj -eq 'pelna') { $Komplet.BladKontroli = $b; Save-Komplet $Komplet }
+      return "$($c.Plik): $b"
+    }
+  }
+  ''
+}
+
+# $Rzad: komplety jednej bazy, od najnowszego. Komplet znika, gdy jest dość nowszych i gdy następny po nim sam sięga HistoriaDni
+# wstecz. Inaczej pełna co noc (obcy program, tryb tylko-pelne) skróciłaby historię do dwóch nocy.
+# Przed kasowaniem czytane są komplety, które mają zastąpić kasowany. Zły się nie liczy i nie jest kasowany.
+function Remove-Stare($Polaczenie, $Ust, [string]$Nazwa, $Rzad) {
+  $ile = [int]$Ust.Komplety; $dobre = @($Rzad[0].Folder)   # najnowszy sprawdził ten bieg
+  $wolno = { param($i) ((Get-Date).Date - (Get-Lokalnie (Get-Pelna $Rzad[$i - 1]).Start).Date).Days -ge [int]$Ust.HistoriaDni }
+  while ($true) {
+    $i = $ile; while ($i -lt $Rzad.Count -and -not (& $wolno $i)) { $i++ }
+    if ($i -ge $Rzad.Count) { return }
+    $zly = $null
+    foreach ($k in @($Rzad[0..($ile - 1)]) + @($Rzad[$i - 1])) {
+      if ($k.Folder -in $dobre) { continue }
+      $x = Test-KompletSql $Polaczenie $k
+      if ($x) { $zly = $k; Add-Ostrzezenie "${Nazwa}: starszy komplet nie przeszedł kontroli, więc retencja zostawia wcześniejszy. $($k.Folder), $x"; break }
+      $dobre += $k.Folder
+    }
+    if ($zly) { $Rzad = @($Rzad | Where-Object { $_.Folder -ne $zly.Folder }); continue }
+    for ($j = $i; $j -lt $Rzad.Count; $j++) {
+      if (-not (& $wolno $j)) { continue }
+      Write-Dziennik "${Nazwa}: retencja kasuje $($Rzad[$j].Folder)"
+      Remove-Komplet $Rzad[$j]
+    }
+    return
   }
 }
 
@@ -165,14 +206,7 @@ function Backup-Baza($Polaczenie, $Ust, $Baza, [string]$FolderBazy) {
     $rozmiar = (Get-Pelna $nowy).Rozmiar
     Write-SkryptyBazy $Ust $nowy
     # Retencja: tylko komplety tej samej bazy, nie innej o tej samej nazwie
-    # Komplet znika, gdy jest dość nowszych i gdy następny po nim sam sięga HistoriaDni wstecz. Inaczej pełna co noc
-    # (obcy program, tryb tylko-pelne) skróciłaby historię do dwóch nocy.
-    $rzad = @($nowy) + @($dobre | Where-Object { $_.Rodowod -eq $nowy.Rodowod } | Sort-Object { Get-Kolejnosc $_ } -Descending)
-    for ($i = [int]$Ust.Komplety; $i -lt $rzad.Count; $i++) {
-      if (((Get-Date).Date - (Get-Lokalnie (Get-Pelna $rzad[$i - 1]).Start).Date).Days -lt [int]$Ust.HistoriaDni) { continue }
-      Write-Dziennik "$($Baza.Nazwa): retencja kasuje $($rzad[$i].Folder)"
-      Remove-Komplet $rzad[$i]
-    }
+    Remove-Stare $Polaczenie $Ust $Baza.Nazwa @(@($nowy) + @($dobre | Where-Object { $_.Rodowod -eq $nowy.Rodowod } | Sort-Object { Get-Kolejnosc $_ } -Descending))
   }
   foreach ($g in @($dobre | Where-Object { $_.Rodowod -ne $nowy.Rodowod } | Group-Object Rodowod)) { Add-DoArchiwum $Ust $g.Group 'inna baza o tej samej nazwie' }
   Add-Wynik $Baza.Nazwa 'OK' $rodzaj $powod $rozmiar
@@ -219,11 +253,11 @@ try {
 
   foreach ($b in $lista) {
     if ($b.Systemowa -and ($b.Nazwa -eq 'model' -or -not $ust.BazySystemowe)) { continue }
-    if ($ust.Pomin -contains $b.Nazwa) { Add-Wynik $b.Nazwa 'POMINIETA' '' 'ustawienie Pomin'; Write-Dziennik "$($b.Nazwa): pominięta (ustawienie Pomin)"; continue }
+    # Inna wielkość liter w Pomin wystarcza, gdy pasuje tylko jedna baza
+    if ($ust.Pomin -ccontains $b.Nazwa -or ($ust.Pomin -contains $b.Nazwa -and @($lista | Where-Object Nazwa -eq $b.Nazwa).Count -eq 1)) { Add-Wynik $b.Nazwa 'POMINIETA' '' 'ustawienie Pomin'; Write-Dziennik "$($b.Nazwa): pominięta (ustawienie Pomin)"; continue }
     if ($b.Nazwa -like '*_PROBA') { Add-Wynik $b.Nazwa 'POMINIETA' '' 'próba odtworzenia'
       # Prawdziwa baza o takiej nazwie nie może zostać po cichu bez kopii
-      if (@($mapa.Keys | ForEach-Object { Get-NazwaProby $_ }) -notcontains $b.Nazwa) { Add-Ostrzezenie "$($b.Nazwa): bez kopii, bo nazwa kończy się na _PROBA, a bazy bez tej końcówki nie ma. Usuń próbę albo zmień nazwę"; continue }
-      Write-Dziennik "$($b.Nazwa): pominięta (próba odtworzenia, nazwa kończy się na _PROBA)"; continue }
+      Add-Ostrzezenie "$($b.Nazwa): bez kopii, bo nazwa kończy się na _PROBA. Usuń próbę albo zmień nazwę"; continue }
     if ($b.Stan -eq 'OFFLINE') { Add-Wynik $b.Nazwa 'POMINIETA' '' 'OFFLINE'; Add-Ostrzezenie "$($b.Nazwa): OFFLINE, bez kopii"; continue }
     if ($b.Stan -ne 'ONLINE' -or $b.Standby) {
       $t = if ($b.Standby) { 'STANDBY' } else { $b.Stan }
@@ -253,16 +287,15 @@ try {
     $k = @(Get-Komplety (Join-Path $folder $mapa[$b.Nazwa]) | Where-Object { $_.Dobry -and $_.Baza -ceq $b.Nazwa } | Sort-Object { Get-Kolejnosc $_ })
     if ($k.Count) { $poz += Get-Pozycja $k[-1] $b.Nazwa } else { $bez += (Format-Komentarz $b.Nazwa) }
   }
-  $n = "Odtworzenie wszystkich baz uzytkownika instancji $($ust.Instancja), SQL $($s.w). Wygenerowano $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss').`nKrok 1 z 2. Krok 2: setrecovery.sql."
+  $n = "Odtworzenie wszystkich baz uzytkownika instancji $($ust.Instancja), SQL $($s.w). Wygenerowano $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')."
   if ($bez.Count) { $n += "`nBAZY BEZ KOPII: " + ($bez -join ', ') }
   # Serwer postawiony od nowa nie ma jeszcze baz: skrypt zbiorczy byłby pusty, więc brakujące mają własny
   $sb = Join-Path $folder 'restoreall-brakujace.sql'
   if ($brak.Count) {
     $n += "`nBAZY, KTORYCH NIE MA NA SERWERZE, A SA ICH KOPIE: osobny skrypt restoreall-brakujace.sql"
-    Write-Sql $sb (Get-SkryptRestore $brak "Odtworzenie baz, ktorych nie ma na serwerze $($ust.Instancja), a sa ich kopie. Jeden krok, bez setrecovery.sql.`nBaza usunieta celowo tez tu jest: skasuj jej blok." '' $true)
+    Write-Sql $sb (Get-SkryptRestore $brak "Odtworzenie baz, ktorych nie ma na serwerze $($ust.Instancja), a sa ich kopie.`nBaza usunieta celowo tez tu jest: skasuj jej blok." '')
   } elseif ([IO.File]::Exists($sb)) { [IO.File]::Delete($sb) }
-  Write-Sql (Join-Path $folder 'restoreall.sql') (Get-SkryptRestore $poz $n '' $false)
-  Write-Sql (Join-Path $folder 'setrecovery.sql') (Get-SkryptSetRecovery @($poz | ForEach-Object { $_.Cel }))
+  Write-Sql (Join-Path $folder 'restoreall.sql') (Get-SkryptRestore $poz $n '')
 
   foreach ($x in $script:Nieczytelne) { Add-Ostrzezenie "Nieczytelny komplet.json, komplet pominięty, sprawdź ręcznie: $x" }
   if ($script:PlikDziennika) { foreach ($x in [IO.Directory]::GetFiles($ust.Dziennik, "${inst}_*.log")) {
@@ -287,7 +320,7 @@ if ($blokada) {
 }
 try {
   $typ = if ($kod -ge 2) { 'Error' } elseif ($kod) { 'Warning' } else { 'Information' }
-  $t = (@($podsumowanie) + @($script:Linie | Where-Object { $_ -match '^\S+ \S+ (BLAD|UWAGA)' })) -join "`r`n"
+  $t = (@($podsumowanie, "Konfiguracja: $Konfiguracja") + @($script:Linie | Where-Object { $_ -match '^\S+ \S+ (BLAD|UWAGA)' })) -join "`r`n"
   [Diagnostics.EventLog]::WriteEntry('mssql-kopie', $t.Substring(0, [Math]::Min($t.Length, 30000)), $typ, 100 + $kod)
 } catch { Write-Dziennik "Bez wpisu w Dzienniku zdarzeń: $($_.Exception.Message)" }
 exit $kod

@@ -19,8 +19,10 @@ Cykliczne kopie wszystkich baz jednej instancji MS SQL: pełne i różnicowe, ze
    ```
 
    Różnicowe co 2 godziny od 10:00 do 20:00: `-Godzina 10:00 -CoIleGodzin 2 -PrzezGodzin 10`.
-   Gdy folder kopii już istnieje i mają do niego dostęp zwykli użytkownicy, instalator odmówi. `-PrawaFolderow Zabezpiecz`
-   ogranicza dostęp do administratorów, SYSTEM i usługi SQL, `Zostaw` nie zmienia niczego.
+   Gdy folder kopii już istnieje i do niego albo do czegoś w środku mają dostęp inne konta, instalator odmówi. `-PrawaFolderow Zabezpiecz`
+   ogranicza dostęp do całej zawartości do administratorów, SYSTEM i usługi SQL, `Zostaw` nikomu nie odbiera dostępu,
+   dodaje tylko prawa administratorom, SYSTEM i usłudze SQL. Najprościej wskazać nowy folder.
+   Błąd ustawiania praw zatrzymuje instalację. Dowiązanie do innego folderu w środku też, z wyjątkiem trybu `Zostaw`, który zawartości nie sprawdza.
 3. Administrator SQL uruchamia `C:\Program Files\mssql-kopie\uprawnienia.sql`.
 4. Sprawdź prawa (jako administrator Windows i SQL): `sprawdz-prawa.ps1`, opis w części „Prawa”.
 5. Uruchom zadanie `\mssql-kopie\kopia INSERTGT` w Harmonogramie i sprawdź `STAN.json`.
@@ -51,16 +53,19 @@ Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest
 |---|---|
 | jedna baza | `<baza>\<data>\restore.sql` |
 | próba obok produkcji | `<baza>\<data>\restore-proba.sql`, powstaje `<baza>_PROBA` |
-| wszystkie bazy | `restoreall.sql`, potem `setrecovery.sql` |
+| wszystkie bazy | `restoreall.sql` |
 | serwer postawiony od nowa | po pierwszym biegu `restoreall-brakujace.sql`: bazy, których nie ma, a są ich kopie |
 | inny dzień, nazwa, miejsce | `gensql.ps1`, przykład niżej |
 
 - Inna nazwa bazy w `gensql.ps1` wymaga `-Folder`. Bez niego skrypt odmawia, bo wskazywałby pliki oryginalnej bazy.
 - Gdy baza istnieje albo na miejscu leżą jej pliki (np. odłączonej), skrypt odmawia. Żeby nadpisać, zmień na górze `@nadpisz bit = 0` na `1`.
-- Data w `gensql.ps1` tylko w postaci rok-miesiąc-dzień.
+- Każda baza jest otwierana dopiero po odtworzeniu pełnej i różnicowej. Gdy odtwarzanie przerwie się w trakcie, zostaje w stanie RESTORING.
+  Gdy nie zdążyło się zacząć (np. brak pliku pełnej), dotychczasowa baza zostaje bez zmian. W obu przypadkach skrypt kończy się błędem
+  z jej nazwą: popraw przyczynę i uruchom ponownie z `@nadpisz bit = 1`. Świadome otwarcie starszego stanu: `gensql.ps1` z `-Data`.
+- Data w `gensql.ps1` tylko w postaci rok-miesiąc-dzień, można dodać godzinę: `2026-12-30 14:00`.
 - Inny serwer, inne dyski: wpisz folder w `@folder`. Musi istnieć, a usługa SQL musi mieć tam prawo zapisu.
 - Przy sqlcmd dodaj `-x`. Bez tego nazwa bazy zawierająca `$(...)` byłaby czytana jako zmienna.
-- Baz z nazwą kończącą się na `_PROBA` bieg nie kopiuje. Po próbie usuń taką bazę.
+- Baz z nazwą kończącą się na `_PROBA` bieg nie kopiuje i za każdym razem o tym ostrzega (kod 1), chyba że baza jest w `Pomin`. Po próbie usuń taką bazę.
 - `master` i `msdb` mają kopie, ale nie mają skryptu: ich odtwarzanie opisuje
   [Microsoft](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/restore-the-master-database-transact-sql).
 - Na nowym serwerze loginy SQL trzeba założyć osobno: są w `master`, nie w kopiach baz.
@@ -71,12 +76,13 @@ Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest
 
 ## Retencja
 
-- Zostaje `Komplety` ostatnich kompletów (pełna i jej różnicowe). Kasowanie dopiero po sprawdzeniu nowej pełnej.
+- Zostaje `Komplety` ostatnich kompletów (pełna i jej różnicowe). Kasowanie dopiero po sprawdzeniu nowej pełnej
+  i kompletów, które mają zastąpić kasowany. Gdy któryś jest uszkodzony, starszy zostaje, a bieg ostrzega.
 - Dodatkowo zawsze zostaje historia `HistoriaDni` wstecz. Gdy pełna powstaje co noc (obcy program, `tylko-pelne`, bazy systemowe),
   oznacza to około 8 pełnych każdej bazy: policz miejsce albo zmniejsz ustawienie.
 - Baza, która zniknęła z serwera, i dawna baza zastąpiona inną o tej samej nazwie: kopie zostają, a bieg podaje gotowe
   polecenie przeniesienia do archiwum.
-- Skrypt kasuje tylko własne pliki. Gdy w folderze kompletu leży coś obcego, folder zostaje.
+- Skrypt kasuje tylko własne pliki. Gdy w folderze kompletu leży coś obcego albo kopia, której nie ma w opisie, folder zostaje.
 
 ## Archiwum nieużywanych baz
 
@@ -123,7 +129,7 @@ tę daje tylko `-SprawdzKomplet`, niżej.
 ```
 
 - Tylko to polecenie mówi, że komplet można usunąć (kod 0). Sprawdza w tej chwili wszystkie miejsca archiwum i porównuje sumy plików kompletu
-  z zawartością ZIP. Cokolwiek się nie zgadza, dysk jest odłączony albo trwa kopia: kod 2 i brak zgody. Samo niczego nie usuwa.
+  z zawartością ZIP. Gdy coś się nie zgadza, dysk jest odłączony albo trwa kopia, daje kod 2 i nie ma zgody. Samo niczego nie usuwa.
 - W folderze kompletu nie może być niczego obcego: podfolderu, archiwum ani pliku, którego nie ma w opisie kompletu.
 - Gdy w komplecie brakuje pliku, `-DodajKomplet` i `-SprawdzKomplet` odmawiają, dopóki go nie przywrócisz.
 - `-DodajKomplet` robi tę samą kontrolę na końcu. Przy odłączonym drugim miejscu zapisuje główne, kończy się kodem 1 i zgody nie daje.
@@ -146,6 +152,11 @@ niż serwer, na którym bazy mają być otwierane. Bazy żywe podaj w `-Pomin`.
 ```powershell
 .\import-mdf.ps1 -Konfiguracja D:\test\import.psd1 -Zrodlo D:\test\stare-pliki -Raport D:\test\raport.csv -Pomin ZYWA1,ZYWA2
 ```
+
+- Pliki źródłowe są tylko czytane. Bez kopii dziennika import odmawia, gdy SQL widzi plik pod jego oryginalną ścieżką.
+- Kod 0: wszystkie bazy są w archiwum, w obu miejscach, jeśli są dwa. Kod 1: brakuje drugiego miejsca (w raporcie `BEZ DRUGIEGO`);
+  podłącz dysk i uruchom `archiwum.ps1 -Uzupelnij`. Kod 2: co najmniej jednej bazy nie udało się zaimportować (`BLAD` w raporcie)
+  albo spis archiwum ma braki. Dopóki kod nie jest 0, nie usuwaj plików źródłowych.
 
 ## Prawa
 
@@ -200,4 +211,4 @@ Niesprawdzone: udział sieciowy jako miejsce archiwum, wersje SQL inne niż 2019
 
 `testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1`, `test-dysk.ps1`, `test-audyt.ps1` działają tylko na niej
 i **usuwają z niej wszystkie bazy użytkownika**; odmawiają, gdy są tam bazy spoza testów. `test-system.ps1` (administrator) sprawdza zadanie na koncie SYSTEM i kasuje bazy na tych samych zasadach.
-`test-uprawnienia.ps1` i `test-znacznik.ps1` zakładają i usuwają tylko własne bazy.
+`test-uprawnienia.ps1`, `test-znacznik.ps1` i `test-rev002.ps1` zakładają i usuwają tylko własne bazy.

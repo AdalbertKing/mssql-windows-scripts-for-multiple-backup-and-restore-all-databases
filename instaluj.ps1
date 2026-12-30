@@ -7,7 +7,7 @@ param(
   [int]$CoIleGodzin = 0,                         # 0 = raz na dobę
   [int]$PrzezGodzin = 0,                         # np. co 2 przez 10: od 10:00 do 20:00
   [switch]$BezZadania,
-  # Istniejący folder kopii z dostępem dla wszystkich: Sprawdz = odmowa, Zabezpiecz = tylko administratorzy, SYSTEM i SQL, Zostaw = bez zmian
+  # Istniejący folder kopii z dostępem dla innych kont: Sprawdz = odmowa, Zabezpiecz = tylko administratorzy, SYSTEM i SQL, Zostaw = nikomu nie odbiera dostępu
   [ValidateSet('Sprawdz','Zabezpiecz','Zostaw')][string]$PrawaFolderow = 'Sprawdz',
   # Grupa albo konto, które może uruchomić zadanie kopii bez praw administratora. '' odbiera prawo; bez parametru zostaje, jak było.
   [string]$Uruchamiajacy
@@ -23,37 +23,58 @@ if ($Uruchamiajacy) {
   catch { throw "Windows nie zna konta ani grupy '$Uruchamiajacy'" }
 }
 
-# Grupy obejmujące zwykłych użytkowników: Wszyscy, Użytkownicy uwierzytelnieni, Interaktywni, Użytkownicy, Goście, Użytkownicy domeny
-function Get-SzerokiDostep([string]$Folder) {
-  foreach ($r in [IO.Directory]::GetAccessControl($Folder).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-    if ($r.AccessControlType -eq 'Allow' -and ($r.IdentityReference.Value -in 'S-1-1-0','S-1-5-11','S-1-5-4','S-1-5-32-545','S-1-5-32-546' -or $r.IdentityReference.Value -match '^S-1-5-21-.*-51[34]$')) { $r.IdentityReference.Value }
-  }
+# Członkowie grupy administratorów i uruchamiający: SQL sam nadaje kontu, które odtworzyło bazę próbną, prawo do jej plików
+$zaufani = @('S-1-5-32-544', 'S-1-5-18', 'S-1-3-0', 'S-1-3-4', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+$grupa = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
+$zaufani += @(([ADSI]"WinNT://$env:COMPUTERNAME/$grupa,group").Invoke('Members') | ForEach-Object { (New-Object Security.Principal.SecurityIdentifier ([byte[]]$_.GetType().InvokeMember('objectSid', 'GetProperty', $null, $_, $null)), 0).Value })
+# Kto poza administratorami, SYSTEM i usługami SQL ma tu dostęp. W środku folderu liczą się tylko prawa nadane osobno.
+function Get-ObcyDostep([string]$Sciezka, [bool]$Dziedziczone) {
+  $z = if ([IO.Directory]::Exists($Sciezka)) { [IO.Directory]::GetAccessControl($Sciezka) } else { [IO.File]::GetAccessControl($Sciezka) }
+  $sid = [Security.Principal.SecurityIdentifier]
+  $kto = @($z.GetAccessRules($true, $Dziedziczone, $sid) | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { $_.IdentityReference.Value })
+  if ($Dziedziczone) { $kto += $z.GetOwner($sid).Value }   # właściciel może sam przywrócić sobie dostęp
+  $kto | Where-Object { $_ -notin $zaufani -and $_ -notmatch '^S-1-5-80-' }
 }
+# Wszystko w folderze. Podfolder będący dowiązaniem prowadzi do cudzych plików, więc zatrzymuje instalację.
+function Get-Zawartosc([string]$Folder) {
+  foreach ($d in [IO.Directory]::GetDirectories($Folder)) {
+    if ([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint) { throw "$d jest dowiązaniem. Usuń je albo wskaż osobny, pusty folder" }
+    $d; Get-Zawartosc $d
+  }
+  [IO.Directory]::GetFiles($Folder)
+}
+function Icacls([string[]]$a) { & icacls.exe @a | Out-Null; if ($LASTEXITCODE) { throw "icacls: $LASTEXITCODE ($($a[0])). Prawa nie są ustawione, instalacja przerwana" } }
 function Set-Prawa([string]$Folder, [string[]]$Dodatkowe, [string]$Tryb = $PrawaFolderow) {
   $nowy = -not (Test-Path -LiteralPath $Folder)
   if (-not $nowy -and ((Get-Item -LiteralPath $Folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "$Folder jest dowiązaniem" }
   [void][IO.Directory]::CreateDirectory($Folder)
   # Nowy folder: tylko administratorzy, SYSTEM i wskazane konta. Istniejący: zależnie od trybu.
-  if (-not $nowy -and $Tryb -ne 'Zostaw') {
-    $kto = @(Get-SzerokiDostep $Folder | Sort-Object -Unique)
-    if ($kto.Count -and $Tryb -eq 'Sprawdz') { throw "Do folderu $Folder mają dostęp zwykli użytkownicy ($(@($kto | ForEach-Object { (New-Object Security.Principal.SecurityIdentifier $_).Translate([Security.Principal.NTAccount]).Value }) -join ', ')), a będą tam dane z baz. Uruchom z -PrawaFolderow Zabezpiecz (ograniczy dostęp także do tego, co już tam leży) albo Zostaw." }
-    if ($Tryb -eq 'Zabezpiecz') {
-      $s = New-Object Security.AccessControl.DirectorySecurity
-      $s.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
-      [IO.Directory]::SetAccessControl($Folder, $s)
+  if (-not $nowy -and $Tryb -eq 'Sprawdz') {
+    $kto = @(@(Get-ObcyDostep $Folder $true) + @(Get-Zawartosc $Folder | ForEach-Object { Get-ObcyDostep $_ $false }) | Sort-Object -Unique)
+    if ($kto.Count) {
+      $kto = @($kto | ForEach-Object { try { (New-Object Security.Principal.SecurityIdentifier $_).Translate([Security.Principal.NTAccount]).Value } catch { $_ } })
+      throw "Do folderu $Folder albo plików w nim mają dostęp inne konta ($($kto -join ', ')), a będą tam dane z baz. Uruchom z -PrawaFolderow Zabezpiecz (ograniczy dostęp także do tego, co już tam leży) albo Zostaw."
     }
   }
+  if (-not $nowy -and $Tryb -eq 'Zabezpiecz') {
+    # Najpierw sam folder: od tej chwili nikt obcy nic w nim nie zmieni
+    $s = New-Object Security.AccessControl.DirectorySecurity
+    $s.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
+    [IO.Directory]::SetAccessControl($Folder, $s)
+  }
   $a = @($Folder); if ($nowy) { $a += '/inheritance:r' }
-  $a += '/grant', "${admin}:(OI)(CI)F", "${system}:(OI)(CI)F"; $a += $Dodatkowe
-  & icacls.exe @a | Out-Null
-  if ($LASTEXITCODE) { throw "icacls: $LASTEXITCODE ($Folder)" }
+  Icacls ($a + @('/grant', "${admin}:(OI)(CI)F", "${system}:(OI)(CI)F") + $Dodatkowe)
+  if (-not $nowy -and $Tryb -eq 'Zabezpiecz' -and @(Get-Zawartosc $Folder).Count) {
+    # Prawa nadane osobno plikom w środku działają mimo zamkniętego folderu, więc wszystko wraca do dziedziczenia
+    Icacls "$Folder\*", '/setowner', $admin, '/T', '/L', '/Q'
+    Icacls "$Folder\*", '/reset', '/T', '/L', '/Q'
+    foreach ($x in Get-Zawartosc $Folder) { if (@(Get-ObcyDostep $x $false).Count) { throw "Nie udało się ograniczyć praw: $x" } }
+  }
 }
 
 # Zadanie działa jako SYSTEM, więc skryptów i ustawień nie może zmieniać zwykły użytkownik.
 # ProgramData pozwala każdemu założyć podfolder, a instrukcja każe utworzyć go przed instalacją, więc jest zabezpieczany zawsze.
 Set-Prawa $ustF @() 'Zabezpiecz'
-& icacls.exe "$ustF\*" /setowner $admin /T /C /Q | Out-Null
-& icacls.exe "$ustF\*" /reset /T /C /Q | Out-Null
 $plik = Join-Path $ustF "$Konfiguracja.psd1"
 if (-not (Test-Path -LiteralPath $plik)) { throw "Najpierw utwórz $plik (wzór: przyklad.psd1), potem uruchom ponownie." }
 [void][IO.Directory]::CreateDirectory($cel)
