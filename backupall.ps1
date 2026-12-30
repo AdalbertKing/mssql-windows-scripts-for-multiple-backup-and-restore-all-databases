@@ -74,7 +74,7 @@ function New-Pelna($Polaczenie, $Ust, $Baza, [string]$FolderBazy, $Poprzedni, [s
   $d = Join-Path $FolderBazy (Get-Date -Format 'yyyy-MM-dd_HHmmss')
   if ([IO.Directory]::Exists($d)) { throw "Folder już istnieje: $d" }
   [void][IO.Directory]::CreateDirectory($d)
-  $k = [pscustomobject]@{ Folder = $d; Stan = 'w toku'; Baza = $Baza.Nazwa; Instancja = $Ust.Instancja; Rodowod = ''; Rodzina = ''; Utworzona = $Baza.Utworzona; WersjaSql = ''; Zarchiwizowany = ''; DrugieMiejsce = ''; Sprawdzono = ''; BladKontroli = ''; Kopie = @() }
+  $k = [pscustomobject]@{ Folder = $d; Stan = 'w toku'; Baza = $Baza.Nazwa; Instancja = $Ust.Instancja; Rodowod = ''; Rodzina = ''; Utworzona = $Baza.Utworzona; WersjaSql = ''; Zarchiwizowany = ''; Sprawdzono = ''; BladKontroli = ''; Kopie = @() }
   Save-Komplet $k
   try {
     Test-Miejsce $Polaczenie $Baza $d $null $true
@@ -148,7 +148,7 @@ function Backup-Baza($Polaczenie, $Ust, $Baza, [string]$FolderBazy) {
       $rodzaj = 'roznicowa'
       $usun = @()
       $ost.Kopie = @($ost.Kopie) + @(Select-Opis $o $nr)
-      $ost.Zarchiwizowany = ''; $ost.DrugieMiejsce = ''   # w archiwum nie ma jeszcze tej różnicowej
+      $ost.Zarchiwizowany = ''   # w archiwum nie ma jeszcze tej różnicowej
       if ([int]$Ust.Roznicowe -gt 0) {
         $usun = @($ost.Kopie | Where-Object Rodzaj -eq 'roznicowa' | Sort-Object Nr, Start -Descending | Select-Object -Skip ([int]$Ust.Roznicowe))
         $ost.Kopie = @($ost.Kopie | Where-Object { $_.Plik -notin @($usun | ForEach-Object { $_.Plik }) })
@@ -182,11 +182,8 @@ function Backup-Baza($Polaczenie, $Ust, $Baza, [string]$FolderBazy) {
 
 function Add-DoArchiwum($Ust, $Komplety, [string]$Powod) {
   $n = @($Komplety | Sort-Object { Get-Kolejnosc $_ })[-1]
-  if ($n.Zarchiwizowany -and $Ust.ArchiwumDrugie -and $n.DrugieMiejsce -ne $Ust.ArchiwumDrugie) {
-    Add-Ostrzezenie "$($n.Baza): $Powod. Jest w archiwum, ale bez potwierdzenia w drugim miejscu. Nie usuwaj jeszcze $($n.Folder). Po podłączeniu: archiwum.ps1 -Konfiguracja $(Format-TekstPs $Konfiguracja) -Uzupelnij"
-    return
-  }
-  if ($n.Zarchiwizowany) { Write-Dziennik "$(Format-Zgoda $n) ($Powod)"; return }
+  # Ten bieg nie ogląda archiwum, więc nigdy nie mówi, że coś wolno usunąć
+  if ($n.Zarchiwizowany) { Write-Dziennik "$($n.Baza): $Powod. Archiwizowana $((Get-Lokalnie $n.Zarchiwizowany).ToString('yyyy-MM-dd HH:mm')). Przed ręcznym usunięciem sprawdź: archiwum.ps1 -Konfiguracja $(Format-TekstPs $Konfiguracja) -SprawdzKomplet $(Format-TekstPs $n.Folder)"; return }
   Add-Ostrzezenie "$($n.Baza): $Powod. Kopie zostają. Do archiwum: archiwum.ps1 -Konfiguracja $(Format-TekstPs $Konfiguracja) -DodajKomplet $(Format-TekstPs $n.Folder)"
 }
 

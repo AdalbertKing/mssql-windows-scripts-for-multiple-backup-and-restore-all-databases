@@ -220,7 +220,7 @@ function Get-Komplety([string]$FolderBazy) {
         if ($c.Plik -notmatch '^(pelna|roznicowa_[\d_-]+)\.bak$') { throw "nazwa pliku $($c.Plik)" }
         if (-not $c.PSObject.Properties['Nr']) { $c | Add-Member Nr 0 }
       }
-      foreach ($n in 'Rodzina','Utworzona','Sprawdzono','BladKontroli','DrugieMiejsce') { if (-not $k.PSObject.Properties[$n]) { $k | Add-Member $n '' } }
+      foreach ($n in 'Rodzina','Utworzona','Sprawdzono','BladKontroli') { if (-not $k.PSObject.Properties[$n]) { $k | Add-Member $n '' } }
     } catch { if (-not $script:Nieczytelne.Contains($d)) { $script:Nieczytelne.Add($d) }; continue }
     $k | Add-Member Folder $d -Force
     $k | Add-Member Brakuje @() -Force
@@ -248,13 +248,6 @@ function Get-Roznicowa($Komplet, [DateTime]$Do = [DateTime]::MaxValue) {
   $g = $Do.ToUniversalTime().ToString('o')
   if ($Do -eq [DateTime]::MaxValue) { $g = '9999' }
   $Komplet.Kopie | Where-Object { $_.Rodzaj -eq 'roznicowa' -and [string]::CompareOrdinal($_.Start, $g) -le 0 } | Sort-Object Nr, Start | Select-Object -Last 1
-}
-
-# Zgoda dotyczy jednego kompletu, tego z archiwum. Obok mogą leżeć jedyne kopie innej bazy o tej samej nazwie.
-function Format-Zgoda($Komplet) {
-  $o = (@(Get-Pelna $Komplet) + @(Get-Roznicowa $Komplet | Where-Object { $_ }))[-1]
-  $obok = @([IO.Directory]::GetDirectories((Split-Path $Komplet.Folder)) | Where-Object { $_ -ne $Komplet.Folder } | ForEach-Object { [IO.Path]::GetFileName($_) })
-  "$($Komplet.Baza): w archiwum jest stan z $((Get-Lokalnie $o.Start).ToString('yyyy-MM-dd HH:mm:ss')). Można usunąć ręcznie tylko ten komplet: $($Komplet.Folder)" + $(if ($obok.Count) { ". Zgoda nie obejmuje folderów obok: $($obok -join ', ')" })
 }
 
 # Kasuje tylko pliki, które zna. Gdy w folderze leży coś obcego, folder zostaje.
