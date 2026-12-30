@@ -182,7 +182,8 @@ function Backup-Baza($Polaczenie, $Ust, $Baza, [string]$FolderBazy) {
 
 function Add-DoArchiwum($Ust, $Komplety, [string]$Powod) {
   $n = @($Komplety | Sort-Object { Get-Kolejnosc $_ })[-1]
-  if ($n.Zarchiwizowany) { Write-Dziennik "$($n.Baza): $Powod, jest już w archiwum; komplety można usunąć ręcznie: $(Split-Path $n.Folder)"; return }
+  # Ten bieg nie ogląda archiwum, więc nigdy nie mówi, że coś wolno usunąć
+  if ($n.Zarchiwizowany) { Write-Dziennik "$($n.Baza): $Powod. Archiwizowana $((Get-Lokalnie $n.Zarchiwizowany).ToString('yyyy-MM-dd HH:mm')). Przed ręcznym usunięciem sprawdź: archiwum.ps1 -Konfiguracja $(Format-TekstPs $Konfiguracja) -SprawdzKomplet $(Format-TekstPs $n.Folder)"; return }
   Add-Ostrzezenie "$($n.Baza): $Powod. Kopie zostają. Do archiwum: archiwum.ps1 -Konfiguracja $(Format-TekstPs $Konfiguracja) -DodajKomplet $(Format-TekstPs $n.Folder)"
 }
 

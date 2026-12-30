@@ -5,6 +5,10 @@ $T = 'D:\sqltest'; $Inst = '.\KOPIETEST'
 $script:Dobre = 0; $script:Zle = 0
 $pol = Connect-Sql $Inst
 if ((@(Invoke-Sql $pol "SELECT CONVERT(nvarchar(100), SERVERPROPERTY('InstanceName')) AS i")[0]).i -ne 'KOPIETEST') { throw 'To nie jest instancja testowa' }
+# Sama nazwa nie wystarcza: instancja musi działać na tym komputerze i trzymać pliki w folderze testów
+$x = @(Invoke-Sql $pol "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('MachineName')) AS m, CONVERT(nvarchar(260), SERVERPROPERTY('InstanceDefaultDataPath')) AS p, (SELECT physical_name FROM sys.master_files WHERE database_id = 1 AND file_id = 1) AS s")[0]
+if ($x.m -ne $env:COMPUTERNAME) { throw "Instancja działa na $($x.m), a test na $env:COMPUTERNAME" }
+foreach ($p in $x.p, $x.s) { if (-not "$p".StartsWith("$T\", [StringComparison]::OrdinalIgnoreCase)) { throw "Instancja trzyma pliki poza ${T}: $p" } }
 
 function Sprawdz([string]$Opis, [bool]$Warunek, $Szczegol = '') {
   if ($Warunek) { $script:Dobre++; "  ok   $Opis" | Out-Host } else { $script:Zle++; "  ZLE  $Opis   $Szczegol" | Out-Host }
@@ -12,7 +16,13 @@ function Sprawdz([string]$Opis, [bool]$Warunek, $Szczegol = '') {
 function Koniec { "WYNIK: dobre $script:Dobre, zle $script:Zle" | Out-Host; exit ([int]($script:Zle -gt 0)) }
 function Sql([string]$s, $p = @{}) { Invoke-Sql $pol $s $p }
 
+# Bazy, których pliki nie leżą w folderach zakładanych przez testy, są cudze: test się przerywa i niczego nie kasuje
+function Get-CudzeBazy {
+  @(Sql 'SELECT d.name, f.physical_name AS p FROM sys.databases d LEFT JOIN sys.master_files f ON f.database_id = d.database_id WHERE d.database_id > 4' |
+      Where-Object { $p = "$($_.p)"; -not @("$T\dane\", "$T\proba\", "$T\ndf_" | Where-Object { $p.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count } | ForEach-Object { [string]$_.name } | Sort-Object -Unique)
+}
 function Usun-Bazy {
+  $c = @(Get-CudzeBazy); if ($c.Count) { throw "Na instancji są bazy spoza testów: $($c -join ', '). Test przerwany, nic nie skasowano" }
   foreach ($b in @(Sql 'SELECT name, state FROM sys.databases WHERE database_id > 4')) {
     $n = Format-Nazwa $b.name
     if ($b.state -eq 0) { [void](Sql "ALTER DATABASE $n SET READ_WRITE WITH ROLLBACK IMMEDIATE; ALTER DATABASE $n SET SINGLE_USER WITH ROLLBACK IMMEDIATE") }

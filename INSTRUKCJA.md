@@ -100,10 +100,12 @@ np. `E:\archiwum-sql`; całego dysku skrypt nie przyjmie. Przy podłączonym dys
 
 `ArchiwumDrugie` puste = archiwum w jednym miejscu, bez ostrzeżeń. Jeden dysk to jedna kopia.
 Drugie miejsce można dodać w dowolnej chwili: wpisz folder w konfiguracji, podłącz dysk i uruchom kolejno `-Zaloz` i `-Uzupelnij`.
-`-Uzupelnij` dopisuje brakujące wpisy i sprawdza ich sumy; zadanie `archiwum` robi to samo co sobotę.
+`-Uzupelnij` dopisuje brakujące wpisy, a potem sprawdza wszystkie w obu miejscach: opis, skrypt i zawartość ZIP. Zadanie `archiwum` co sobotę
+dopisuje brakujące, a pełną kontrolę robi co 28 dni. Kod 0 znaczy, że archiwum jest w porządku. **Nie jest zgodą na usunięcie kompletu**:
+tę daje tylko `-SprawdzKomplet`, niżej.
 
-- Drugie miejsce odłączone: nowa baza trafia do głównego, a skrypt ostrzega (kod 1). Nie usuwaj wtedy bazy ani jej kompletów,
-  dopóki `-Uzupelnij` nie skończy się kodem 0.
+- Drugie miejsce odłączone: nowa baza trafia do głównego, a skrypt ostrzega (kod 1). Nie usuwaj wtedy bazy ani jej kompletów.
+- Kopia w drugim miejscu uszkodzona albo niepełna: `-Uzupelnij` kończy się kodem 2 i wskazuje folder. Przenieś go w inne miejsce i uruchom `-Uzupelnij` jeszcze raz.
 - Data kontroli zapisuje się tylko wtedy, gdy sprawdzono wszystkie miejsca z konfiguracji.
 - Awaria głównego dysku: wpisz drugie miejsce jako `Archiwum`, nowy dysk jako `ArchiwumDrugie`, potem `-Zaloz` i `-Uzupelnij`.
 
@@ -113,6 +115,22 @@ Drugie miejsce można dodać w dowolnej chwili: wpisz folder w konfiguracji, pod
 & 'C:\Program Files\mssql-kopie\archiwum.ps1' -Konfiguracja INSERTGT -Sprawdz
 & 'C:\Program Files\mssql-kopie\archiwum.ps1' -Konfiguracja INSERTGT -Proba FIRMA
 ```
+
+### Zanim ręcznie usuniesz komplet
+
+```powershell
+& 'C:\Program Files\mssql-kopie\archiwum.ps1' -Konfiguracja INSERTGT -SprawdzKomplet 'D:\kopie-sql\SERWER_INSERTGT\FIRMA\2026-12-28_220000'
+```
+
+- Tylko to polecenie mówi, że komplet można usunąć (kod 0). Sprawdza w tej chwili wszystkie miejsca archiwum i porównuje sumy plików kompletu
+  z zawartością ZIP. Cokolwiek się nie zgadza, dysk jest odłączony albo trwa kopia: kod 2 i brak zgody. Samo niczego nie usuwa.
+- W folderze kompletu nie może być niczego obcego: podfolderu, archiwum ani pliku, którego nie ma w opisie kompletu.
+- Gdy w komplecie brakuje pliku, `-DodajKomplet` i `-SprawdzKomplet` odmawiają, dopóki go nie przywrócisz.
+- `-DodajKomplet` robi tę samą kontrolę na końcu. Przy odłączonym drugim miejscu zapisuje główne, kończy się kodem 1 i zgody nie daje.
+- Nocny bieg nie ogląda archiwum, więc zgody nie daje nigdy: podaje tylko, kiedy komplet archiwizowano, i to polecenie.
+- Zgoda dotyczy jednego, wymienionego folderu. Foldery obok mogą być jedynymi kopiami innej bazy o tej samej nazwie.
+- W archiwum jest pełna i ostatnia różnicowa. Wcześniejsze punkty odtworzenia przepadają razem z kompletem: polecenie wypisuje ich daty.
+- Zgoda dotyczy stanu z chwili kontroli i nie jest zapisywana. Powtórz polecenie bezpośrednio przed usunięciem.
 
 Zanim usuniesz bazę z serwera: `-Dodaj`, potem `-Proba`, dopiero potem usunięcie.
 Zadanie `archiwum INSERTGT` co sobotę sprawdza wpisy, którym minęło 28 dni od kontroli sum albo 365 dni od próby.

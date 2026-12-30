@@ -46,7 +46,7 @@ try {
   # Zniknięta baza: nie wolno namawiać do usunięcia kompletów, dopóki nie ma drugiej kopii
   Nowa-Baza 'znika'; [void](Bieg $konf); [void](Sql 'DROP DATABASE [znika]')
   $kod = Arch -DodajKomplet (Komplety "$T\kopie\${tag}_d" 'znika')[-1].Folder
-  Sprawdz '-DodajKomplet: „Nie usuwaj kompletów”' ($kod -eq 1 -and $script:Wyjscie -match 'Nie usuwaj' -and $script:Wyjscie -notmatch 'można teraz usunąć') $script:Wyjscie
+  Sprawdz '-DodajKomplet: „Nie usuwaj kompletów”' ($kod -eq 1 -and $script:Wyjscie -match 'Nie usuwaj' -and $script:Wyjscie -notmatch 'ożna (teraz )?usunąć') $script:Wyjscie
   & subst.exe Q: $inny
   # Ślad przerwanego kopiowania w drugim miejscu
   $w = @(Get-ChildItem $a -Recurse -Filter kopia.zip | Sort-Object LastWriteTime)[-1].Directory
