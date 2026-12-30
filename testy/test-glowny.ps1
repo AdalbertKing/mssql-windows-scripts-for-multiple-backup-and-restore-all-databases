@@ -36,7 +36,7 @@ foreach ($b in $bazy) {
   Sprawdz "CHECKDB: $b" ($x -eq '') $x
 }
 $kod = Bieg $konf
-Sprawdz 'bazy _PROBA są pomijane, kod 0' ($kod -eq 0 -and @((Stan $f).Bazy | Where-Object { $_.Baza -like '*_PROBA' -and $_.Wynik -eq 'POMINIETA' }).Count -eq $bazy.Count) $script:Wyjscie
+Sprawdz 'bazy _PROBA są pomijane z ostrzeżeniem, kod 1' ($kod -eq 1 -and $script:Wyjscie -match 'zwykla_PROBA: bez kopii' -and @((Stan $f).Bazy | Where-Object { $_.Baza -like '*_PROBA' -and $_.Wynik -eq 'POMINIETA' }).Count -eq $bazy.Count) $script:Wyjscie
 foreach ($b in $bazy) { $wzor[$b] = Odcisk $b }
 $dawna = (Komplety $f 'zwykla')[-1]
 
@@ -46,9 +46,7 @@ Sprawdz 'restoreall.sql odmawia nadpisania' ($kod -ne 0 -and (Odcisk 'zwykla') -
 foreach ($b in $bazy) { Dopisz $b 9 }
 $kod = Uruchom-Sql "$f\KOPIETEST\restoreall.sql" -Nadpisz
 Sprawdz 'restoreall.sql z @nadpisz = 1: kod 0' ($kod -eq 0) $script:Wyjscie
-Sprawdz 'po restoreall.sql bazy są w stanie RESTORING' (@(Sql "SELECT 1 AS x FROM sys.databases WHERE state = 1").Count -eq $bazy.Count)
-$kod = Uruchom-Sql "$f\KOPIETEST\setrecovery.sql"
-Sprawdz 'setrecovery.sql: kod 0' ($kod -eq 0) $script:Wyjscie
+Sprawdz 'po restoreall.sql wszystkie bazy są otwarte, drugiego kroku nie ma' (@(Sql "SELECT 1 AS x FROM sys.databases WHERE state <> 0").Count -eq 0 -and -not (Test-Path "$f\KOPIETEST\setrecovery.sql"))
 foreach ($b in $bazy) { Sprawdz "odtworzona w miejscu: $b" ((Odcisk $b) -eq $wzor[$b]) }
 Sprawdz 'po odtworzeniu bazy są MULTI_USER' (@(Sql "SELECT 1 AS x FROM sys.databases WHERE database_id > 4 AND user_access <> 0").Count -eq 0)
 

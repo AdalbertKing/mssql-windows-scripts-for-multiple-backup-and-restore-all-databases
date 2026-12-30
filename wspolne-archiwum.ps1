@@ -38,6 +38,7 @@ function Test-Zip([string]$Zip, $Sumy) {
   try {
     $z = [IO.Compression.ZipFile]::OpenRead($Zip)
     try {
+      if ($z.Entries.Count -ne @($Sumy).Count) { return "plików w ZIP: $($z.Entries.Count), w opisie: $(@($Sumy).Count)" }
       foreach ($p in $Sumy) {
         $e = $z.GetEntry($p.Plik)
         if (-not $e) { return "brak $($p.Plik)" }
@@ -73,13 +74,57 @@ function New-MiejsceArchiwum([string]$Folder) {
   "Założone: $Folder$uwaga"
 }
 
+# Uszkodzony wpis nie zatrzymuje kontroli pozostałych: trafia na listę, którą zgłasza Write-Spis
+# Czyta i sprawdza opis wpisu. Ta sama funkcja dla obu miejsc: po awarii głównego dysku drugie musi dać się odczytać tak samo.
+function Read-Wpis([string]$Folder) {
+  $w = Read-Json (Join-Path $Folder 'kopia.json')
+  foreach ($n in 'Baza','Dane','WersjaSql','Zrodlo','Dodano') { if ($w.$n -isnot [string] -or -not $w.$n) { throw "pole $n" } }
+  foreach ($n in 'Firma','Sprawdzono','Proba') { if ($w.$n -isnot [string]) { throw "pole $n" } }
+  foreach ($n in 'Sha256','SkryptSha256') { if ("$($w.$n)" -notmatch '^[0-9a-f]{64}$') { throw "pole $n" } }
+  if (-not ([int64]$w.Rozmiar -gt 0)) { throw 'pole Rozmiar' }
+  [void](Get-Lokalnie $w.Dane)
+  $w.Kopie = @($w.Kopie | Where-Object { $_ })
+  if (-not $w.Kopie.Count) { throw 'brak listy kopii' }
+  # Nazwy są stałe: nazwa z json nie może też wyprowadzić poza folder, bo dysk archiwum bywa przenoszony między komputerami
+  $nazwy = '1_pelna.bak','2_roznicowa.bak'
+  for ($i = 0; $i -lt $w.Kopie.Count; $i++) {
+    $k = $w.Kopie[$i]
+    if ($i -gt 1 -or $k.Plik -cne $nazwy[$i]) { throw "nazwa pliku $($k.Plik)" }
+    if ("$($k.Sha256)" -notmatch '^[0-9a-f]{64}$' -or -not ([int64]$k.Rozmiar -gt 0) -or -not $k.Rodzaj) { throw "opis pliku $($k.Plik)" }
+    $p = @($k.Pliki | Where-Object { $_ })
+    if (-not $p.Count) { throw "brak listy plików bazy w $($k.Plik)" }
+    foreach ($q in $p) { foreach ($n in 'Logiczna','Fizyczna','Typ') { if (-not $q.$n) { throw "plik bazy bez pola $n w $($k.Plik)" } } }
+  }
+  $w | Add-Member Folder $Folder -Force
+  $w
+}
+# Wszystko poza datami kontroli, które zmieniają się w czasie
+function Get-OpisStaly($Wpis) { ConvertTo-Json ($Wpis | Select-Object * -ExcludeProperty Folder, Sprawdzono, Proba) -Depth 8 -Compress }
+
+# Jedyna kontrola wpisu, dla obu miejsc. Bez $Suma nie czyta zawartości ZIP. Zwraca powód albo pusty tekst.
+function Test-Wpis($Wpis, [string]$Folder, [bool]$Suma) {
+  foreach ($n in 'kopia.zip','restore.sql','kopia.json') { if (-not [IO.File]::Exists((Join-Path $Folder $n))) { return "brak $(Join-Path $Folder $n)" } }
+  try { $o = Read-Wpis $Folder } catch { return "nieczytelny $(Join-Path $Folder 'kopia.json'): $($_.Exception.Message)" }
+  if ((Get-OpisStaly $o) -cne (Get-OpisStaly $Wpis)) { return "opis innej kopii w $Folder" }
+  if ((Get-SumaPliku (Join-Path $Folder 'restore.sql')) -ne $o.SkryptSha256) { return "zmieniona zawartość $(Join-Path $Folder 'restore.sql')" }
+  $z = Join-Path $Folder 'kopia.zip'
+  if (([IO.FileInfo]$z).Length -ne $o.Rozmiar) { return "zmieniona zawartość $z" }
+  if (-not $Suma) { return '' }
+  if ((Get-SumaPliku $z) -ne $o.Sha256) { return "zmieniona zawartość $z" }
+  $x = Test-Zip $z $o.Kopie
+  if ($x) { return "$z nie zgadza się z opisem: $x" }
+  ''
+}
+
+$script:ZleWpisy = New-Object Collections.Generic.List[string]
 function Get-WpisyArchiwum([string]$Archiwum) {
   foreach ($b in [IO.Directory]::GetDirectories($Archiwum)) {
     foreach ($d in [IO.Directory]::GetDirectories($b)) {
       if ($d.EndsWith(".w-toku")) { continue }   # przerwany zapis
       $j = Join-Path $d 'kopia.json'
       if (-not [IO.File]::Exists($j)) { continue }
-      $w = Read-Json $j; $w | Add-Member Folder $d -Force; $w.Kopie = @($w.Kopie); $w
+      try { $w = Read-Wpis $d } catch { if (-not $script:ZleWpisy.Contains($d)) { $script:ZleWpisy.Add($d) }; continue }
+      $w
     }
   }
 }
@@ -88,32 +133,45 @@ function Get-FolderDrugi($Ust, [string]$Folder) { $Ust.ArchiwumDrugie + $Folder.
 function Save-Wpis($Ust, $Wpis) {
   $d = $Wpis | Select-Object * -ExcludeProperty Folder
   Write-Json (Join-Path $Wpis.Folder 'kopia.json') $d
-  if ($Ust.ArchiwumDrugie) {
+  if ($Ust.ArchiwumDrugie -and -not (Test-MiejsceArchiwum $Ust.ArchiwumDrugie)) {
     $f2 = Get-FolderDrugi $Ust $Wpis.Folder
     if ([IO.Directory]::Exists($f2)) { Write-Json (Join-Path $f2 'kopia.json') $d }
   }
 }
 
+# Zapisuje spis i zwraca listę braków: wpisy uszkodzone oraz te z poprzedniego spisu, których już nie ma w archiwum.
+# Brakujący wiersz zostaje w spisie z dopiskiem BRAK, dopóki nie usunie go człowiek.
 function Write-Spis($Ust) {
+  $plik = Join-Path $Ust.Archiwum 'spis.csv'; $braki = @()
+  $dawny = @(if ([IO.File]::Exists($plik)) { ConvertFrom-Csv ([IO.File]::ReadAllText($plik)) -Delimiter ';' })
   $w = @(Get-WpisyArchiwum $Ust.Archiwum | Sort-Object Baza, Dane | ForEach-Object {
       [pscustomobject][ordered]@{ firma = $_.Firma; baza = $_.Baza; dane_z = (Get-Lokalnie $_.Dane).ToString('yyyy-MM-dd HH:mm:ss'); wersja_sql = $_.WersjaSql; rozmiar_zip = $_.Rozmiar
         sha256_zip = $_.Sha256; sprawdzono = $_.Sprawdzono; proba = $_.Proba; zrodlo = $_.Zrodlo; folder = $_.Folder.Substring($Ust.Archiwum.Length + 1) } })
+  $sa = @($w | ForEach-Object { $_.folder })
+  foreach ($x in $dawny) { if ($x.folder -and $x.folder -notin $sa) { $x.sprawdzono = 'BRAK'; $w += $x; $braki += "W archiwum brakuje wpisu ze spisu: $($x.baza), $($x.folder)" } }
+  foreach ($x in $script:ZleWpisy) { $braki += "Nieczytelny kopia.json: $x" }
+  $braki
   if (-not $w.Count) { return }
   $t = ($w | ConvertTo-Csv -NoTypeInformation -Delimiter ';') -join "`r`n"
-  Write-Plik (Join-Path $Ust.Archiwum 'spis.csv') $t
-  if ($Ust.ArchiwumDrugie -and [IO.Directory]::Exists($Ust.ArchiwumDrugie)) { Write-Plik (Join-Path $Ust.ArchiwumDrugie 'spis.csv') $t }
+  Write-Plik $plik $t
+  if ($Ust.ArchiwumDrugie -and -not (Test-MiejsceArchiwum $Ust.ArchiwumDrugie)) { Write-Plik (Join-Path $Ust.ArchiwumDrugie 'spis.csv') $t }
 }
 
 # $Kopie: opisy (Plik, Rodzaj, Start, Guid, Podstawa, Pliki), $Pliki: ich pełne ścieżki
 # Dopisuje wpis do drugiego miejsca, jeśli go tam nie ma. Zwraca $true, gdy coś skopiowała.
+# Istniejący wpis musi zgadzać się opisem i rozmiarem; pełne sumy liczy Test-WpisArchiwum.
 function Copy-DoDrugiego($Ust, $Wpis) {
   $d2 = Get-FolderDrugi $Ust $Wpis.Folder; $t2 = "$d2.w-toku"
-  if ([IO.File]::Exists((Join-Path $d2 'kopia.zip'))) { return $false }
-  if ([IO.Directory]::Exists($d2)) { throw "Folder w drugim miejscu nie ma kopia.zip, sprawdź ręcznie: $d2" }
+  if ([IO.Directory]::Exists($d2)) {
+    $x = Test-Wpis $Wpis $d2 $false
+    if ($x) { throw "$x. Przenieś ten folder w inne miejsce i uruchom -Uzupelnij: $d2" }
+    return $false
+  }
   if ((Get-WolneMiejsce $Ust.ArchiwumDrugie) -lt ($Wpis.Rozmiar + 2MB)) { throw "Za mało miejsca w $($Ust.ArchiwumDrugie)" }
   [void][IO.Directory]::CreateDirectory($t2)   # po przerwanym kopiowaniu nadpisuje własne pliki
   foreach ($n in 'kopia.zip','restore.sql','kopia.json') { [IO.File]::Copy((Join-Path $Wpis.Folder $n), (Join-Path $t2 $n), $true) }
-  if ((Get-SumaPliku (Join-Path $t2 'kopia.zip')) -ne $Wpis.Sha256) { throw "Drugie miejsce: suma się nie zgadza ($t2)" }
+  $x = Test-Wpis $Wpis $t2 $true
+  if ($x) { throw "Zapis w drugim miejscu się nie zgadza: $x" }
   [IO.Directory]::Move($t2, $d2)
   $true
 }
@@ -136,10 +194,11 @@ function Add-DoArchiwumZPlikow($Polaczenie, $Ust, [string]$Baza, [string]$Firma,
   $sumy = @(New-Zip $zip $Pliki $nazwy)
   $w = [pscustomobject]@{
     Folder = $t; Baza = $Baza; Firma = $Firma; Dane = $Dane; WersjaSql = $o.WersjaSql; Zrodlo = $Zrodlo; Dodano = [DateTime]::UtcNow.ToString('o')
-    Rozmiar = ([IO.FileInfo]$zip).Length; Sha256 = (Get-SumaPliku $zip); Sprawdzono = [DateTime]::UtcNow.ToString('o'); Proba = ''
+    Rozmiar = ([IO.FileInfo]$zip).Length; Sha256 = (Get-SumaPliku $zip); SkryptSha256 = ''; Sprawdzono = [DateTime]::UtcNow.ToString('o'); Proba = ''
     Kopie = @(for ($i = 0; $i -lt $Kopie.Count; $i++) { [pscustomobject]@{ Plik = $nazwy[$i]; Rodzaj = $Kopie[$i].Rodzaj; Sha256 = $sumy[$i].Sha256; Rozmiar = $sumy[$i].Rozmiar; Pliki = @($Kopie[$i].Pliki) } })
   }
   Write-Sql (Join-Path $t 'restore.sql') (Get-SkryptArchiwum $w $Baza '' '')
+  $w.SkryptSha256 = Get-SumaPliku (Join-Path $t 'restore.sql')
   Write-Json (Join-Path $t 'kopia.json') ($w | Select-Object * -ExcludeProperty Folder)
   [IO.Directory]::Move($t, $d)
   $w.Folder = $d
@@ -161,20 +220,46 @@ function Get-SkryptArchiwum($Wpis, [string]$Cel, [string]$Zrodlo, [string]$Folde
   $poz = [pscustomobject]@{ Cel = $Cel; Opis = "$(Format-Komentarz $Wpis.Baza): stan z $((Get-Lokalnie $Wpis.Dane).ToString('yyyy-MM-dd HH:mm:ss'))"; Kopie = $kopie }
   $n = "ARCHIWUM. Baza $(Format-Komentarz $Wpis.Baza), kopia z SQL $($Wpis.WersjaSql). Potrzebny SQL w tej samej lub nowszej wersji.`n1. Rozpakuj kopia.zip do folderu na serwerze SQL i wpisz go w @zrodlo.`n2. Ustaw @folder na pliki bazy. Inna nazwa: zamien w calym pliku $(Format-Komentarz (Format-Nazwa $Cel)) i $(Format-Komentarz (Format-Tekst $Cel))."
   $d = "DECLARE @zrodlo nvarchar(260) = $(Format-Tekst $Zrodlo);    -- folder z rozpakowanymi plikami .bak`r`nIF @zrodlo = N'' BEGIN RAISERROR(N'Wpisz folder w @zrodlo.', 16, 1); RETURN; END"
-  Get-SkryptRestore @($poz) $n $Folder $true $d
+  Get-SkryptRestore @($poz) $n $Folder $d
 }
 
 function Test-WpisArchiwum($Ust, $Wpis, [bool]$ZapiszDate = $true) {
   $miejsca = @($Wpis.Folder); if ($Ust.ArchiwumDrugie) { $miejsca += Get-FolderDrugi $Ust $Wpis.Folder }
-  foreach ($m in $miejsca) {
-    $z = Join-Path $m 'kopia.zip'
-    if (-not [IO.File]::Exists($z)) { return "brak $z" }
-    if ((Get-SumaPliku $z) -ne $Wpis.Sha256) { return "zmieniona zawartość $z" }
-  }
+  foreach ($m in $miejsca) { $x = Test-Wpis $Wpis $m $true; if ($x) { return $x } }
   if (-not $ZapiszDate) { return '' }
   $Wpis.Sprawdzono = [DateTime]::UtcNow.ToString('o')
   Save-Wpis $Ust $Wpis
   ''
+}
+
+# Czy archiwum zawiera dokładnie pliki tego kompletu. Nazwa i data nie wystarczają: porównywane są sumy plików źródłowych.
+# Zwraca powód odmowy albo pusty tekst. Blokadę nocnego biegu trzyma wywołujący.
+function Get-DoArchiwum($Komplet) { @(Get-Pelna $Komplet) + @(Get-Roznicowa $Komplet | Where-Object { $_ }) }
+function Test-DoUsuniecia($Ust, $Komplet) {
+  if ($Komplet.Brakuje.Count) { return "w komplecie brakuje plików: $($Komplet.Brakuje -join ', ')" }
+  # W usuwanym folderze może być tylko to, co wymienia opis kompletu. Każdy podfolder oznacza odmowę: tak wychodzi na jaw archiwum
+  # w środku, także pod inną literą dysku albo przez dowiązanie. Obcy .bak może być jedyną kopią nowszego stanu.
+  $znane = @($Komplet.Kopie | ForEach-Object { $_.Plik }) + @('komplet.json','restore.sql','restore-proba.sql' | ForEach-Object { $_; "$_.nowy" })
+  $obce = @([IO.Directory]::GetFileSystemEntries($Komplet.Folder) | Where-Object { [IO.Directory]::Exists($_) -or [IO.Path]::GetFileName($_) -notin $znane } | ForEach-Object { [IO.Path]::GetFileName($_) })
+  if ($obce.Count) { return "w folderze jest coś, czego nie ma w opisie kompletu: $($obce -join ', ')" }
+  $z = @(Get-DoArchiwum $Komplet)
+  $sumy = @($z | ForEach-Object { Get-SumaPliku (Join-Path $Komplet.Folder $_.Plik) }) -join ','
+  $w = @(Get-WpisyArchiwum $Ust.Archiwum | Where-Object { $_.Baza -ceq $Komplet.Baza -and $_.Dane -eq $z[-1].Start -and (@($_.Kopie | ForEach-Object { $_.Sha256 }) -join ',') -eq $sumy })
+  if (-not $w.Count) { return 'w archiwum nie ma dokładnie tych plików' }
+  if ($w.Count -gt 1) { return "kilka pasujących wpisów w archiwum: $(@($w | ForEach-Object { $_.Folder }) -join ', ')" }
+  $pliki = { param($k) ConvertTo-Json @($k | ForEach-Object { , @($_.Pliki) }) -Depth 6 -Compress }
+  if ((& $pliki $z) -cne (& $pliki $w[0].Kopie)) { return "opis plików bazy w $($w[0].Folder) jest inny niż w komplecie" }
+  Test-WpisArchiwum $Ust $w[0] $false
+}
+function Format-Zgoda($Ust, $Komplet) {
+  $data = { param($k) (Get-Lokalnie $k.Start).ToString('yyyy-MM-dd HH:mm:ss') }
+  $z = @(Get-DoArchiwum $Komplet)
+  $strata = @($Komplet.Kopie | Where-Object { $_.Plik -notin @($z | ForEach-Object { $_.Plik }) } | ForEach-Object { & $data $_ })
+  $obok = @([IO.Directory]::GetDirectories((Split-Path $Komplet.Folder)) | Where-Object { $_ -ne $Komplet.Folder } | ForEach-Object { [IO.Path]::GetFileName($_) })
+  "Sprawdzono $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')): $($Komplet.Baza), stan z $(& $data $z[-1]) jest w archiwum ($(@($Ust.Archiwum, $Ust.ArchiwumDrugie | Where-Object { $_ }) -join ' i ')). Można usunąć ręcznie tylko ten komplet: $($Komplet.Folder)" +
+  $(if ($obok.Count) { ". Zgoda nie obejmuje folderów obok: $($obok -join ', ')" }) +
+  $(if ($strata.Count) { ". UWAGA: przepadną wcześniejsze punkty odtworzenia, których nie ma w archiwum: $($strata -join ', ')" }) +
+  '. To stan z tej chwili: sprawdź ponownie bezpośrednio przed usunięciem.'
 }
 
 # Rozpakowuje do folderu próby, odtwarza pod jednorazową nazwą, robi CHECKDB i usuwa to, co sama utworzyła.

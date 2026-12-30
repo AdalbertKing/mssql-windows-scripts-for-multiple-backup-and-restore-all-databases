@@ -111,6 +111,7 @@ Postarz $fm 'duza' -8
 $kod = Bieg $km; $s = Stan $fm
 Sprawdz 'miejsce kończy się w trakcie: kod 2, bez resztek' ($kod -eq 2 -and @(Get-ChildItem $fm -Recurse -Filter *.tmp).Count -eq 0 -and @(Komplety $fm 'duza' | Where-Object Dobry).Count -eq 1) $script:Wyjscie
 "   komunikat: $((@($s.Bazy | Where-Object Baza -eq 'duza')[0]).Komunikat)"
+[IO.Directory]::Delete($fm, $true)   # inaczej kolejne biegi zapełniają mały wolumin
 Usun-Bazy
 }
 Koniec
