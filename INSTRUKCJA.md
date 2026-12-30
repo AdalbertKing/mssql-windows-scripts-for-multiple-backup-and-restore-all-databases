@@ -100,7 +100,7 @@ np. `E:\archiwum-sql`; całego dysku skrypt nie przyjmie. Przy podłączonym dys
 
 `ArchiwumDrugie` puste = archiwum w jednym miejscu, bez ostrzeżeń. Jeden dysk to jedna kopia.
 Drugie miejsce można dodać w dowolnej chwili: wpisz folder w konfiguracji, podłącz dysk i uruchom kolejno `-Zaloz` i `-Uzupelnij`.
-`-Uzupelnij` dopisuje brakujące wpisy i sprawdza ich sumy; zadanie `archiwum` robi to samo co sobotę.
+`-Uzupelnij` dopisuje brakujące wpisy i sprawdza sumy wszystkich. Zadanie `archiwum` co sobotę dopisuje brakujące, a sumy sprawdza co 28 dni.
 
 - Drugie miejsce odłączone: nowa baza trafia do głównego, a skrypt ostrzega (kod 1). Nie usuwaj wtedy bazy ani jej kompletów,
   dopóki `-Uzupelnij` nie skończy się kodem 0. Do tego czasu nocny bieg też ostrzega, a zgodę na usunięcie podaje dopiero,
