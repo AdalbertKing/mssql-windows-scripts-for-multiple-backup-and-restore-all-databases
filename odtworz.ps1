@@ -78,10 +78,19 @@ function Get-StanBazy($Pol, [string]$Nazwa) {
 }
 
 # Dawne miejsce, gdy foldery są, a pliki nie leżą tam już po czymś innym. W pozostałych przypadkach folder domyślny SQL.
-function Get-Miejsce($Z, [string]$Cel, [bool]$Nadpisz, [string]$Domyslny) {
+# $Wlasne: pliki, których baza używa teraz. Tylko te wolno zastąpić, bo przy nadpisywaniu SQL nie pyta, czyj jest plik.
+function Get-Miejsce($Z, [string]$Cel, [string[]]$Wlasne, [string]$Domyslny) {
+  $obcy = { param($p) [IO.File]::Exists($p) -and $Wlasne -notcontains $p }
   if ($Cel -ceq $Z.Baza) {
-    $zle = @($Z.Pliki | Where-Object { -not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($_.Fizyczna)) -or (-not $Nadpisz -and [IO.File]::Exists($_.Fizyczna)) })
+    $zle = @($Z.Pliki | Where-Object { -not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($_.Fizyczna)) -or (& $obcy $_.Fizyczna) })
     if (-not $zle.Count) { return '' }
+  }
+  if ($Wlasne.Count -and [IO.Directory]::Exists($Domyslny)) {   # nowej bazy pilnuje sam SQL: bez REPLACE nie ruszy istniejącego pliku
+    $kod = Get-NazwaFolderu $Cel; $id = @($Z.Pliki | ForEach-Object { [string]$_.Id })
+    foreach ($p in [IO.Directory]::GetFiles($Domyslny)) {
+      $n = [IO.Path]::GetFileNameWithoutExtension($p)
+      if ($n.StartsWith("${kod}_", 'OrdinalIgnoreCase') -and $id -contains $n.Substring($kod.Length + 1) -and (& $obcy $p)) { throw "Leży tam plik, który nie należy do tej bazy: $p. Przenieś go i spróbuj ponownie." }
+    }
   }
   $Domyslny
 }
@@ -104,7 +113,8 @@ function Test-Miejsce([string]$F, [int64]$Trzeba) {
 }
 
 function Restore-Zrodlo($Pol, $Z, [string]$Cel, [bool]$Nadpisz, [string]$Domyslny, [string]$Usluga) {
-  $miejsce = Get-Miejsce $Z $Cel $Nadpisz $Domyslny; $tymcz = $null
+  $wlasne = @(Invoke-Sql $Pol 'SELECT physical_name FROM sys.master_files WHERE database_id = DB_ID(@n)' @{ n = $Cel } | ForEach-Object { [string]$_.physical_name })
+  $miejsce = Get-Miejsce $Z $Cel $wlasne $Domyslny; $tymcz = $null
   $gdzie = if ($miejsce) { $miejsce } else { [IO.Path]::GetDirectoryName($Z.Pliki[0].Fizyczna) }
   try {
     if ((Get-StanBazy $Pol $Cel) -eq 'BRAK') {

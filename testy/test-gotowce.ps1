@@ -68,6 +68,11 @@ try {
   $org = [string](@((Komplety $P $B)[-1].Kopie[0].Pliki | Where-Object { $_.Id -eq 1 })[0]).Fizyczna; Usun $B; [IO.File]::WriteAllText($org, 'cudzy plik')
   $k = Klik (Komplety $P $B)[-1].Folder '1'
   Sprawdz "ODTWORZ jednej bazy, plik na dawnym miejscu nietknięty: kod $k" ($k -eq 0 -and (Odcisk $B) -eq $wzor[$B] -and [IO.File]::ReadAllText($org) -eq 'cudzy plik') $script:Wyjscie
+  $k = Klik (Komplety $P $B)[-1].Folder '4' '' 'NADPISZ 1'
+  Sprawdz "nadpisanie bazy nie niszczy obcego pliku na jej dawnym miejscu: kod $k" ($k -eq 0 -and (Odcisk $B) -eq $wzor[$B] -and [IO.File]::ReadAllText($org) -eq 'cudzy plik') $script:Wyjscie
+  $dobry = $dom; $dom = "$T\dx_$tag"; [void][IO.Directory]::CreateDirectory($dom); $zaj = "$dom\$(Get-NazwaFolderu $B)_1.mdf"; [IO.File]::WriteAllText($zaj, 'cudzy plik')
+  $k = Klik (Komplety $P $B)[-1].Folder '4' '' 'NADPISZ 1'; $dom = $dobry
+  Sprawdz "obcy plik także w folderze domyślnym: odmowa, kod $k, baza i plik bez zmian" ($k -eq 2 -and (Odcisk $B) -eq $wzor[$B] -and [IO.File]::ReadAllText($zaj) -eq 'cudzy plik' -and $script:Wyjscie.Contains($zaj)) $script:Wyjscie
   [IO.File]::Delete($org)
 
   # Uszkodzona kopia jednej bazy nie zatrzymuje drugiej

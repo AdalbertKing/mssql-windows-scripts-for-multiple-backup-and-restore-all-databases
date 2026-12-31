@@ -1,4 +1,4 @@
-# Instrukcja, wersja 4.0
+# Instrukcja, wersja 4.1
 
 Cykliczne kopie wszystkich baz jednej instancji MS SQL: pełne i różnicowe, ze skryptami odtworzenia po każdym biegu.
 
@@ -61,7 +61,7 @@ wpisania potwierdzenia. Błąd jednej bazy nie zatrzymuje pozostałych.
 - Działa bez zainstalowanego pakietu i z przeniesionego folderu, także na nowym serwerze. Potrzebny jest lokalny dysk i SQL Server
   w tej samej lub nowszej wersji.
 - Obok leży `CZYTAJ-TO.txt`: kroki, foldery kopii i baz, lista baz z datami.
-- Gdy dawnego folderu baz nie ma albo leży tam obcy plik, baza trafia do domyślnego folderu danych SQL.
+- Gdy dawnego folderu baz nie ma albo leży tam obcy plik, baza trafia do domyślnego folderu danych SQL. Obcego pliku program nie nadpisze.
 - Logowanie: konto Windows, a gdy nie jest administratorem SQL, hasło `sa`. Hasło nie jest zapisywane.
 - Gdy usługa SQL nie może odczytać kopii, program nadaje jej prawo odczytu tego folderu.
 - Z archiwum bierze najnowszy wpis każdej bazy. Starszy: `restore.sql` w folderze wpisu.
@@ -234,6 +234,7 @@ Niesprawdzone: udział sieciowy jako miejsce archiwum, wersje SQL inne niż 2019
 
 ## Testy
 
-`testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1`, `test-dysk.ps1`, `test-audyt.ps1` działają tylko na niej
+`testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1`, `test-dysk.ps1`, `test-audyt.ps1`, `test-rev002.ps1` działają tylko na niej
 i **usuwają z niej wszystkie bazy użytkownika**; odmawiają, gdy są tam bazy spoza testów. `test-system.ps1` (administrator) sprawdza zadanie na koncie SYSTEM i kasuje bazy na tych samych zasadach.
+`test-gotowce.ps1` sprawdza przywracanie jednym kliknięciem; zakłada własne bazy i cudzych nie rusza.
 `test-uprawnienia.ps1`, `test-znacznik.ps1` i `test-rev002.ps1` zakładają i usuwają tylko własne bazy.
