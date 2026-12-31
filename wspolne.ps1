@@ -418,9 +418,11 @@ function Get-CzytajTo([string]$Bat, [string]$Folder, [string]$Instancja, [string
   $s -join "`r`n"
 }
 
+# Nie -File: PowerShell nie otwiera nim ścieżki z niesparowanym nawiasem [ ], a taki może być w nazwie bazy
+$script:PolecenieOdtworz = '& ([Management.Automation.WildcardPattern]::Escape($env:MSSQL_KOPIE_ODTWORZ))'
 function Write-Gotowce([string]$Folder, [string]$Bat, [string]$Instancja, [string]$WersjaSql, $Lista) {
   $p = @{ 'odtworz.ps1' = (Get-ProgramOdtworz); 'CZYTAJ-TO.txt' = (Get-CzytajTo $Bat $Folder $Instancja $WersjaSql $Lista)
-    $Bat = "@echo off`r`ntitle Przywracanie baz SQL`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0odtworz.ps1`"`r`nif errorlevel 4 pause`r`n" }
+    $Bat = "@echo off`r`ntitle Przywracanie baz SQL`r`nset `"MSSQL_KOPIE_ODTWORZ=%~dp0odtworz.ps1`"`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -Command `"$($script:PolecenieOdtworz); exit `$LASTEXITCODE`"`r`nif errorlevel 4 pause`r`n" }
   foreach ($n in $p.Keys) {
     $f = Join-Path $Folder $n
     if ([IO.File]::Exists($f) -and [IO.File]::ReadAllText($f) -ceq $p[$n]) { continue }

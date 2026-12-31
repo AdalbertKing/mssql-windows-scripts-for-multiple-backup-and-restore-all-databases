@@ -5,7 +5,7 @@
 param(
   [string]$Folder = $PSScriptRoot,
   # Parametry niżej są dla testów i skryptów; po kliknięciu program o wszystko pyta
-  [switch]$BezPytan, [string]$Instancja, [string]$Bazy, [string]$Wybor, [string]$Potwierdzenie, [string]$FolderDziennika
+  [switch]$BezPytan, [string]$Instancja, [string]$Bazy, [string]$Wybor, [string]$Potwierdzenie, [string]$FolderDziennika, [string]$FolderDanych
 )
 . (Join-Path $PSScriptRoot 'wspolne.ps1')
 . (Join-Path $PSScriptRoot 'wspolne-archiwum.ps1')
@@ -97,19 +97,25 @@ function Test-Odczyt($Pol, [string]$Plik, [string]$Usluga) {
   catch { "$(Get-BladSql $_) | Skopiuj cały folder kopii na dysk lokalny tego serwera, np. C:\kopie-sql, i kliknij ponownie." }
 }
 
+# Folderu, do którego nie mamy wglądu, nie sprawdzamy: brak miejsca zgłosi wtedy sam SQL
+function Test-Miejsce([string]$F, [int64]$Trzeba) {
+  try { $w = Get-WolneMiejsce $F } catch { Pisz "  nie sprawdziłem wolnego miejsca w $F"; return '' }
+  if ($w -lt $Trzeba + 100MB) { "za mało miejsca w ${F}: potrzeba $([Math]::Ceiling($Trzeba / 1MB)) MB" } else { '' }
+}
+
 function Restore-Zrodlo($Pol, $Z, [string]$Cel, [bool]$Nadpisz, [string]$Domyslny, [string]$Usluga) {
   $miejsce = Get-Miejsce $Z $Cel $Nadpisz $Domyslny; $tymcz = $null
   $gdzie = if ($miejsce) { $miejsce } else { [IO.Path]::GetDirectoryName($Z.Pliki[0].Fizyczna) }
   try {
     if ((Get-StanBazy $Pol $Cel) -eq 'BRAK') {
       $trzeba = [int64](@($Z.Pliki | ForEach-Object { [int64]$_.Rozmiar }) | Measure-Object -Sum).Sum
-      if ((Get-WolneMiejsce $gdzie) -lt $trzeba + 100MB) { return "za mało miejsca w ${gdzie}: potrzeba $([Math]::Ceiling($trzeba / 1MB)) MB" }
+      $x = Test-Miejsce $gdzie $trzeba; if ($x) { return $x }
     }
     if ($Z.Wpis) {
       $x = Test-Wpis $Z.Wpis $Z.Wpis.Folder $true; if ($x) { return $x }
       $tymcz = Join-Path $Domyslny "odtworz_$([guid]::NewGuid().ToString('N'))"
       $ile = [int64](@($Z.Wpis.Kopie | ForEach-Object { [int64]$_.Rozmiar }) | Measure-Object -Sum).Sum
-      if ((Get-WolneMiejsce $Domyslny) -lt $ile + 100MB) { return "za mało miejsca na rozpakowanie w $Domyslny" }
+      $x = Test-Miejsce $Domyslny $ile; if ($x) { return $x }
       Pisz '  rozpakowuję kopię z archiwum...'
       [void][IO.Directory]::CreateDirectory($tymcz); [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $Z.Wpis.Folder 'kopia.zip'), $tymcz)
       $sql = Get-SkryptArchiwum $Z.Wpis $Cel $tymcz $miejsce
@@ -154,7 +160,7 @@ function Start-Odtwarzanie {
   $pol = Connect-Admin $adres
   try {
     $s = @(Invoke-Sql $pol "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS w, CONVERT(nvarchar(260), SERVERPROPERTY('InstanceDefaultDataPath')) AS d")[0]
-    $dom = ([string]$s.d).TrimEnd('\'); $wer = [int]("$($s.w)".Split('.')[0])
+    $dom = $(if ($FolderDanych) { $FolderDanych } else { [string]$s.d }).TrimEnd('\'); $wer = [int]("$($s.w)".Split('.')[0])
     Pisz "Serwer SQL: $adres, wersja $($s.w)"; Pisz ''
 
     # --- co jest, a czego brakuje
@@ -229,7 +235,7 @@ try {
   if (-not $admin -and -not $BezPytan) {
     # Po podniesieniu uprawnień dysk podłączony z sieci byłby niewidoczny
     if (([IO.DriveInfo][IO.Path]::GetPathRoot($PSCommandPath)).DriveType -eq 'Network') { throw 'Folder leży na dysku sieciowym. Skopiuj go cały na dysk lokalny serwera SQL, np. C:\kopie-sql, i kliknij plik tam.' }
-    try { Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""; exit 0 }
+    try { Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"& ([Management.Automation.WildcardPattern]::Escape($(Format-TekstPs $PSCommandPath)))`""; exit 0 }
     catch { throw 'Potrzebne są prawa administratora. Kliknij plik ponownie i zatwierdź okno Windows.' }
   }
   Add-Type -AssemblyName System.IO.Compression.FileSystem
