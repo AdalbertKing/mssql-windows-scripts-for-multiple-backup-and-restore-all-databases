@@ -155,6 +155,14 @@ function Write-Spis($Ust) {
   $t = ($w | ConvertTo-Csv -NoTypeInformation -Delimiter ';') -join "`r`n"
   Write-Plik $plik $t
   if ($Ust.ArchiwumDrugie -and -not (Test-MiejsceArchiwum $Ust.ArchiwumDrugie)) { Write-Plik (Join-Path $Ust.ArchiwumDrugie 'spis.csv') $t }
+  # Po awarii serwera na dysku archiwum musi być wszystko, czego trzeba do przywrócenia
+  $naj = @(Get-WpisyArchiwum $Ust.Archiwum | Group-Object Baza -CaseSensitive | ForEach-Object { @($_.Group | Sort-Object Dane)[-1] })
+  if (-not $naj.Count) { return }
+  $wer = @($naj | Sort-Object { [int]("$($_.WersjaSql)".Split('.')[0]) })[-1].WersjaSql
+  $sp = @($naj | ForEach-Object { [pscustomobject]@{ Baza = $_.Baza; Dane = $_.Dane; Pliki = @($_.Kopie[-1].Pliki) } })
+  foreach ($m in @($Ust.Archiwum, $Ust.ArchiwumDrugie | Where-Object { $_ -and -not (Test-MiejsceArchiwum $_) })) {
+    try { Write-Gotowce $m 'ODTWORZ-WSZYSTKO.bat' $Ust.Instancja $wer $sp } catch { "Nie zapisano ODTWORZ-WSZYSTKO.bat w ${m}: $($_.Exception.Message)" }
+  }
 }
 
 # $Kopie: opisy (Plik, Rodzaj, Start, Guid, Podstawa, Pliki), $Pliki: ich pełne ścieżki
@@ -239,7 +247,7 @@ function Test-DoUsuniecia($Ust, $Komplet) {
   if ($Komplet.Brakuje.Count) { return "w komplecie brakuje plików: $($Komplet.Brakuje -join ', ')" }
   # W usuwanym folderze może być tylko to, co wymienia opis kompletu. Każdy podfolder oznacza odmowę: tak wychodzi na jaw archiwum
   # w środku, także pod inną literą dysku albo przez dowiązanie. Obcy .bak może być jedyną kopią nowszego stanu.
-  $znane = @($Komplet.Kopie | ForEach-Object { $_.Plik }) + @('komplet.json','restore.sql','restore-proba.sql' | ForEach-Object { $_; "$_.nowy" })
+  $znane = @($Komplet.Kopie | ForEach-Object { $_.Plik }) + @('komplet.json','restore.sql','restore-proba.sql','ODTWORZ.bat','odtworz.ps1','CZYTAJ-TO.txt' | ForEach-Object { $_; "$_.nowy" })
   $obce = @([IO.Directory]::GetFileSystemEntries($Komplet.Folder) | Where-Object { [IO.Directory]::Exists($_) -or [IO.Path]::GetFileName($_) -notin $znane } | ForEach-Object { [IO.Path]::GetFileName($_) })
   if ($obce.Count) { return "w folderze jest coś, czego nie ma w opisie kompletu: $($obce -join ', ')" }
   $z = @(Get-DoArchiwum $Komplet)

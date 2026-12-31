@@ -47,6 +47,28 @@ Szczegóły: `STAN.json` w folderze kopii, dziennik w `C:\ProgramData\mssql-kopi
 
 ## Odtwarzanie
 
+### Najprościej: kliknięcie
+
+| co | plik |
+|---|---|
+| wszystkie bazy albo wybrane | `ODTWORZ-WSZYSTKO.bat` w folderze kopii instancji i w głównym folderze archiwum |
+| jedna baza | `ODTWORZ.bat` w `<baza>\<data>` |
+
+Kliknij dwa razy na serwerze SQL i zatwierdź okno Windows. Program pokaże, gdzie mają leżeć kopie i bazy, których folderów brakuje
+i z kiedy są kopie. Potem pyta, co zrobić: przywrócić brakujące bazy, zrobić próbę obok (`_PROBA`) albo nadpisać. Nadpisanie wymaga
+wpisania potwierdzenia. Błąd jednej bazy nie zatrzymuje pozostałych.
+
+- Działa bez zainstalowanego pakietu i z przeniesionego folderu, także na nowym serwerze. Potrzebny jest lokalny dysk i SQL Server
+  w tej samej lub nowszej wersji.
+- Obok leży `CZYTAJ-TO.txt`: kroki, foldery kopii i baz, lista baz z datami.
+- Gdy dawnego folderu baz nie ma albo leży tam obcy plik, baza trafia do domyślnego folderu danych SQL.
+- Logowanie: konto Windows, a gdy nie jest administratorem SQL, hasło `sa`. Hasło nie jest zapisywane.
+- Gdy usługa SQL nie może odczytać kopii, program nadaje jej prawo odczytu tego folderu.
+- Z archiwum bierze najnowszy wpis każdej bazy. Starszy: `restore.sql` w folderze wpisu.
+- Kopie na dysku tego samego serwera nie chronią przed zaszyfrowaniem serwera. Potrzebne jest archiwum na odłączanym dysku.
+
+### Skrypty SQL
+
 Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest jednym wsadem: uruchamiaj całość.
 
 | co | skrypt |

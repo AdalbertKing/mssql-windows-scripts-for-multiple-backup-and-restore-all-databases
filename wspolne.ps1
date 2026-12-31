@@ -110,7 +110,7 @@ function Get-NazwaFolderu([string]$Baza) {
   $n = $s.ToString()
   if ($n -match '[. ]$') { $n = $n.Substring(0, $n.Length - 1) + ('%{0:X2}' -f [int]$n[$n.Length - 1]) }
   if ($n -match '^ ') { $n = '%20' + $n.Substring(1) }
-  if ($n -match '^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)' -or $n -in 'restoreall.sql','restoreall-brakujace.sql','STAN.json','spis.csv','.blokada') {
+  if ($n -match '^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)' -or $n -in 'restoreall.sql','restoreall-brakujace.sql','STAN.json','spis.csv','.blokada','ODTWORZ-WSZYSTKO.bat','odtworz.ps1','CZYTAJ-TO.txt') {
     $n = ('%{0:X2}' -f [int]$n[0]) + $n.Substring(1)
   }
   if ($n.Length -gt 80) { $n = $n.Substring(0, 70).TrimEnd(' ', '.') + '~' + (Get-Skrot $Baza) }
@@ -251,7 +251,7 @@ function Get-Roznicowa($Komplet, [DateTime]$Do = [DateTime]::MaxValue) {
 }
 
 # Własne pliki pomocnicze: skrypty i tymczasowe. Gotowa kopia .bak jest nasza tylko wtedy, gdy wymienia ją opis kompletu.
-function Test-Pomocniczy([string]$Plik) { [IO.Path]::GetFileName($Plik) -match '^((pelna|roznicowa_[\d_-]+)\.bak\.tmp|restore(-proba)?\.sql(\.nowy)?)$' }
+function Test-Pomocniczy([string]$Plik) { [IO.Path]::GetFileName($Plik) -match '^((pelna|roznicowa_[\d_-]+)\.bak\.tmp|(restore(-proba)?\.sql|ODTWORZ\.bat|odtworz\.ps1|CZYTAJ-TO\.txt)(\.nowy)?)$' }
 # Kopie, których nie ma w opisie, np. po biegu przerwanym tuż przed zapisem opisu. Każda może być jedynym takim punktem.
 function Get-NieznaneKopie($Komplet) {
   $znane = @($Komplet.Kopie | ForEach-Object { $_.Plik })
@@ -365,3 +365,67 @@ function Get-Pozycja($Komplet, [string]$Cel, [DateTime]$Do = [DateTime]::MaxValu
 }
 
 function Get-NazwaProby([string]$Baza) { $(if ($Baza.Length -gt 122) { $Baza.Substring(0, 122) } else { $Baza }) + '_PROBA' }
+
+# ---------- przywracanie jednym kliknięciem ----------
+
+# odtworz.ps1 razem z funkcjami wspólnymi w jednym pliku: ma działać na nowym serwerze, gdzie pakietu nie ma
+$script:FolderSkryptow = $PSScriptRoot
+$script:Program = ''
+function Get-ProgramOdtworz {
+  if (-not $script:Program) {
+    $t = [IO.File]::ReadAllText((Join-Path $script:FolderSkryptow 'odtworz.ps1'))
+    foreach ($n in 'wspolne.ps1','wspolne-archiwum.ps1') {
+      $w = ". (Join-Path `$PSScriptRoot '$n')"
+      if ($t.IndexOf($w) -lt 0) { throw "odtworz.ps1 nie wczytuje $n" }
+      $t = $t.Replace($w, [IO.File]::ReadAllText((Join-Path $script:FolderSkryptow $n)))
+    }
+    $script:Program = $t
+  }
+  $script:Program
+}
+
+# $Lista: obiekty { Baza, Dane, Pliki }. Tekst dla kogoś, kto widzi ten zestaw pierwszy raz i się spieszy.
+function Get-CzytajTo([string]$Bat, [string]$Folder, [string]$Instancja, [string]$WersjaSql, $Lista) {
+  $jedna = $Bat -eq 'ODTWORZ.bat'
+  $s = New-Object Collections.Generic.List[string]
+  $dodaj = { param([string[]]$l) foreach ($x in $l) { $s.Add($x) } }
+  & $dodaj @("PRZYWRACANIE $(if ($jedna) { 'BAZY ' + (Format-Komentarz $Lista[0].Baza) } else { 'BAZ SQL' })", '',
+    'PO ATAKU WIRUSA: najpierw odłącz serwer od sieci. Zrób drugą kopię tego folderu i pracuj na niej.',
+    'Dysku z kopiami nie podłączaj do zarażonego komputera.', '',
+    'CO ZROBIĆ',
+    "  1. Na serwerze musi działać SQL Server w wersji co najmniej $WersjaSql.$(if ($Instancja) { " Dawna instancja: $Instancja." })",
+    '  2. Ten folder musi leżeć na dysku lokalnym serwera SQL. Jeśli leży gdzie indziej, skopiuj go cały.',
+    "  3. Kliknij dwa razy $Bat i zatwierdź okno Windows.",
+    '  4. Odpowiadaj na pytania. Istniejącej bazy program nie nadpisze bez potwierdzenia.', '',
+    'GDZIE MUSZĄ LEŻEĆ KOPIE',
+    "  Dawne miejsce: $Folder",
+    '  Może być inny folder i inny dysk, ale lokalny na serwerze SQL, nie udział sieciowy.')
+  & $dodaj $(if ($jedna) { @("  Razem muszą być: $Bat, odtworz.ps1, komplet.json i wszystkie pliki .bak.") } else { @("  Razem muszą być: $Bat, odtworz.ps1 i wszystkie podfoldery z bazami, bez zmiany ich nazw i układu.") })
+  & $dodaj @('', 'GDZIE TRAFIĄ BAZY')
+  $m = @($Lista | ForEach-Object { $b = $_.Baza; $_.Pliki | ForEach-Object { [pscustomobject]@{ F = [IO.Path]::GetDirectoryName($_.Fizyczna); B = $b } } })
+  foreach ($g in @($m | Group-Object F | Sort-Object Name)) {
+    $n = @($g.Group | ForEach-Object { Format-Komentarz $_.B } | Sort-Object -Unique)
+    $s.Add("  $($g.Name)"); if (-not $jedna) { $s.Add("      baz: $($n.Count)") }
+  }
+  & $dodaj @('  Żeby bazy wróciły dokładnie tam, utwórz te foldery przed kliknięciem. Usługa SQL musi mieć tam prawo zapisu.',
+    '  Gdy folderu nie ma, program sam użyje domyślnego folderu baz SQL i powie jakiego.', '',
+    $(if ($jedna) { 'KOPIA Z' } else { 'BAZY I DATA OSTATNIEJ KOPII' }))
+  foreach ($x in @($Lista | Sort-Object Baza)) { $s.Add("  $((Get-Lokalnie $x.Dane).ToString('yyyy-MM-dd HH:mm'))  $(Format-Komentarz $x.Baza)") }
+  & $dodaj @('', 'PO PRZYWRÓCENIU',
+    '  Loginy i hasła SQL nie są w kopiach baz. Na nowym serwerze trzeba je założyć; program wypisze, których brakuje.',
+    '  Baz master i msdb ten program nie przywraca.')
+  if ($jedna) { $s.Add('  Inny dzień: ODTWORZ.bat w sąsiednim folderze z inną datą. Wszystkie bazy naraz: ODTWORZ-WSZYSTKO.bat dwa foldery wyżej.') }
+  $s -join "`r`n"
+}
+
+function Write-Gotowce([string]$Folder, [string]$Bat, [string]$Instancja, [string]$WersjaSql, $Lista) {
+  $p = @{ 'odtworz.ps1' = (Get-ProgramOdtworz); 'CZYTAJ-TO.txt' = (Get-CzytajTo $Bat $Folder $Instancja $WersjaSql $Lista)
+    $Bat = "@echo off`r`ntitle Przywracanie baz SQL`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0odtworz.ps1`"`r`nif errorlevel 4 pause`r`n" }
+  foreach ($n in $p.Keys) {
+    $f = Join-Path $Folder $n
+    if ([IO.File]::Exists($f) -and [IO.File]::ReadAllText($f) -ceq $p[$n]) { continue }
+    if ($n -eq $Bat) { Write-Plik $f $p[$n] ([Text.Encoding]::ASCII) } else { Write-Plik $f $p[$n] }
+  }
+}
+function Get-DoSpisu($Komplet) { $k = @(@(Get-Pelna $Komplet) + @(Get-Roznicowa $Komplet | Where-Object { $_ }))[-1]; [pscustomobject]@{ Baza = $Komplet.Baza; Dane = $k.Start; Pliki = @($k.Pliki) } }
+function Write-GotowceKompletu($Komplet) { Write-Gotowce $Komplet.Folder 'ODTWORZ.bat' $Komplet.Instancja $Komplet.WersjaSql @(Get-DoSpisu $Komplet) }
