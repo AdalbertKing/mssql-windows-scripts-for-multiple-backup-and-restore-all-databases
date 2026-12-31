@@ -153,6 +153,8 @@ try {
   $k = Klik "$nowy\$((Komplety $f 'po nadaniu')[-1].Folder.Substring("$f\KOPIETEST\".Length))\ODTWORZ.bat" "2`r`n`r`n"
   Sprawdz "kliknięcie ODTWORZ.bat, wybór 2: kod $k, próba obok" ($k -eq 0 -and (Odcisk 'po nadaniu_PROBA') -eq $wzor) $script:Wyjscie
   [void](Sql 'DROP DATABASE [po nadaniu_PROBA]')
+  $k = Klik "$nowy\ODTWORZ-WSZYSTKO.bat" "`r`n0`r`n`r`n"
+  Sprawdz "kliknięcie i rezygnacja: .bat oddaje kod programu, kod $k" ($k -eq 3) $script:Wyjscie
   [void](Uruchom-Sql "$cel\uprawnienia.sql")   # baza wróciła z kopii, więc prawo SYSTEM nadaje się jak po każdym odtworzeniu
 
   $ur = "`"$cel\uruchom-kopie.bat`" $nazwa"

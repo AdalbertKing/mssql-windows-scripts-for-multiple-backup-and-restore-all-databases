@@ -72,7 +72,7 @@ try {
   Sprawdz "nadpisanie bazy nie niszczy obcego pliku na jej dawnym miejscu: kod $k" ($k -eq 0 -and (Odcisk $B) -eq $wzor[$B] -and [IO.File]::ReadAllText($org) -eq 'cudzy plik') $script:Wyjscie
   $dobry = $dom; $dom = "$T\dx_$tag"; [void][IO.Directory]::CreateDirectory($dom); $zaj = "$dom\$(Get-NazwaFolderu $B)_1.mdf"; [IO.File]::WriteAllText($zaj, 'cudzy plik')
   $k = Klik (Komplety $P $B)[-1].Folder '4' '' 'NADPISZ 1'; $dom = $dobry
-  Sprawdz "obcy plik także w folderze domyślnym: odmowa, kod $k, baza i plik bez zmian" ($k -eq 2 -and (Odcisk $B) -eq $wzor[$B] -and [IO.File]::ReadAllText($zaj) -eq 'cudzy plik' -and $script:Wyjscie.Contains($zaj)) $script:Wyjscie
+  Sprawdz "obcy plik także w folderze domyślnym zostaje, baza dostaje nowe nazwy: kod $k" ($k -eq 0 -and (Odcisk $B) -eq $wzor[$B] -and [IO.File]::ReadAllText($zaj) -eq 'cudzy plik') $script:Wyjscie
   [IO.File]::Delete($org)
 
   # Uszkodzona kopia jednej bazy nie zatrzymuje drugiej
@@ -82,7 +82,7 @@ try {
   [IO.File]::WriteAllBytes($bak, $d); Usun $A
   $r = @([IO.Directory]::GetFiles($ka, 'roznicowa*.bak'))[0]; [IO.File]::Move($r, "$r.zaszyfrowany")
   $k = Klik $ka '1'
-  Sprawdz "brak różnicowej: ostrzeżenie i sama pełna na ekranie, kod $k" ($k -eq 0 -and $script:Wyjscie -match 'UWAGA: brakuje' -and $script:Wyjscie -match '  pełna  ') $script:Wyjscie
+  Sprawdz "brak różnicowej: ostrzeżenie i sama pełna na ekranie, kod $k" ($k -eq 1 -and $script:Wyjscie -match 'UWAGA: brakuje' -and $script:Wyjscie -match '  pełna  ') $script:Wyjscie
   [IO.File]::Move("$r.zaszyfrowany", $r)
 
   # Archiwum: z dysku archiwalnego, bez bieżących kopii
@@ -90,6 +90,12 @@ try {
   $x = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\archiwum.ps1" -Konfiguracja $konf -Dodaj $C 2>&1 | Out-String
   $wzor[$C] = Odcisk $C; $ar = "$T\archiwum\$tag"; Usun $C; $k = Klik $ar '1'
   Sprawdz "archiwum: kliknięcie na dysku archiwalnym przywraca, kod $k" ($k -eq 0 -and (Odcisk $C) -eq $wzor[$C] -and [IO.File]::Exists("$ar\ODTWORZ-WSZYSTKO.bat")) "$x $($script:Wyjscie)"
+  $k = Klik $ar '4' '' 'NADPISZ 1'
+  Sprawdz "archiwum: nadpisanie działającej bazy, kod $k" ($k -eq 0 -and (Odcisk $C) -eq $wzor[$C]) $script:Wyjscie
+  Dopisz $C 3; $nowsze = Odcisk $C; $zip = @([IO.Directory]::GetFiles($ar, 'kopia.zip', 'AllDirectories'))[0]; $d = [IO.File]::ReadAllBytes($zip); $z = [byte[]]$d.Clone(); $z[[int]($z.Length / 2)] = $z[[int]($z.Length / 2)] -bxor 255; [IO.File]::WriteAllBytes($zip, $z)
+  $k = Klik $ar '4' '' 'NADPISZ 1'
+  Sprawdz "archiwum: uszkodzony wpis, działająca baza bez zmian, kod $k" ($k -eq 2 -and (Odcisk $C) -eq $nowsze) $script:Wyjscie
+  [IO.File]::WriteAllBytes($zip, $d)
   Sprawdz 'po archiwum nie zostają rozpakowane pliki' (-not [IO.Directory]::GetDirectories($dom, 'odtworz_*').Count)
 
   # Retencja zna nowe pliki: po nowej pełnej stary komplet znika w całości

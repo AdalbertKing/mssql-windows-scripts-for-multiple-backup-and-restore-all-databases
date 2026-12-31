@@ -370,6 +370,7 @@ function Get-NazwaProby([string]$Baza) { $(if ($Baza.Length -gt 122) { $Baza.Sub
 
 # odtworz.ps1 razem z funkcjami wspólnymi w jednym pliku: ma działać na nowym serwerze, gdzie pakietu nie ma
 $script:FolderSkryptow = $PSScriptRoot
+$script:AdresPakietu = 'https://github.com/AdalbertKing/mssql-windows-scripts-for-multiple-backup-and-restore-all-databases/releases'
 $script:Program = ''
 function Get-ProgramOdtworz {
   if (-not $script:Program) {
@@ -390,8 +391,12 @@ function Get-CzytajTo([string]$Bat, [string]$Folder, [string]$Instancja, [string
   $s = New-Object Collections.Generic.List[string]
   $dodaj = { param([string[]]$l) foreach ($x in $l) { $s.Add($x) } }
   & $dodaj @("PRZYWRACANIE $(if ($jedna) { 'BAZY ' + (Format-Komentarz $Lista[0].Baza) } else { 'BAZ SQL' })", '',
-    'PO ATAKU WIRUSA: najpierw odłącz serwer od sieci. Zrób drugą kopię tego folderu i pracuj na niej.',
-    'Dysku z kopiami nie podłączaj do zarażonego komputera.', '',
+    'PO ATAKU WIRUSA',
+    '  Odłącz serwer od sieci. Dysku z kopiami nie podłączaj do zarażonego komputera. Pracuj na drugiej kopii tego folderu.',
+    '  Pliki .bat i .ps1 stąd uruchamiaj tylko wtedy, gdy dysk z nimi był odłączony, zanim zaczął się atak.',
+    '  Gdy nie masz pewności, nie uruchamiaj stąd niczego: wirus mógł je podmienić. Na czystym komputerze pobierz pakiet:',
+    "  $script:AdresPakietu",
+    '  Rozpakuj go na serwerze i przeciągnij ten folder na ODTWORZ-Z-FOLDERU.bat z pakietu. Dalsze kroki są takie same.', '',
     'CO ZROBIĆ',
     "  1. Na serwerze musi działać SQL Server w wersji co najmniej $WersjaSql.$(if ($Instancja) { " Dawna instancja: $Instancja." })",
     '  2. Ten folder musi leżeć na dysku lokalnym serwera SQL. Jeśli leży gdzie indziej, skopiuj go cały.',
@@ -407,8 +412,9 @@ function Get-CzytajTo([string]$Bat, [string]$Folder, [string]$Instancja, [string
     $n = @($g.Group | ForEach-Object { Format-Komentarz $_.B } | Sort-Object -Unique)
     $s.Add("  $($g.Name)"); if (-not $jedna) { $s.Add("      baz: $($n.Count)") }
   }
-  & $dodaj @('  Żeby bazy wróciły dokładnie tam, utwórz te foldery przed kliknięciem. Usługa SQL musi mieć tam prawo zapisu.',
-    '  Gdy folderu nie ma, program sam użyje domyślnego folderu baz SQL i powie jakiego.', '',
+  & $dodaj @('  Utwórz te foldery przed kliknięciem. Usługa SQL musi mieć tam prawo zapisu.',
+    '  Gdy folderu nie ma, program użyje domyślnego folderu baz SQL. Zawsze pokazuje, gdzie zapisuje pliki.',
+    '  Plik, który już tam leży, zostaje. Baza dostaje wtedy pliki o nowych nazwach.', '',
     $(if ($jedna) { 'KOPIA Z' } else { 'BAZY I DATA OSTATNIEJ KOPII' }))
   foreach ($x in @($Lista | Sort-Object Baza)) { $s.Add("  $((Get-Lokalnie $x.Dane).ToString('yyyy-MM-dd HH:mm'))  $(Format-Komentarz $x.Baza)") }
   & $dodaj @('', 'PO PRZYWRÓCENIU',
@@ -422,7 +428,7 @@ function Get-CzytajTo([string]$Bat, [string]$Folder, [string]$Instancja, [string
 $script:PolecenieOdtworz = '& ([Management.Automation.WildcardPattern]::Escape($env:MSSQL_KOPIE_ODTWORZ))'
 function Write-Gotowce([string]$Folder, [string]$Bat, [string]$Instancja, [string]$WersjaSql, $Lista) {
   $p = @{ 'odtworz.ps1' = (Get-ProgramOdtworz); 'CZYTAJ-TO.txt' = (Get-CzytajTo $Bat $Folder $Instancja $WersjaSql $Lista)
-    $Bat = "@echo off`r`ntitle Przywracanie baz SQL`r`nset `"MSSQL_KOPIE_ODTWORZ=%~dp0odtworz.ps1`"`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -Command `"$($script:PolecenieOdtworz); exit `$LASTEXITCODE`"`r`nif errorlevel 4 pause`r`n" }
+    $Bat = "@echo off`r`ntitle Przywracanie baz SQL`r`nset `"MSSQL_KOPIE_ODTWORZ=%~dp0odtworz.ps1`"`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -Command `"$($script:PolecenieOdtworz); exit `$LASTEXITCODE`"`r`nexit /b %ERRORLEVEL%`r`n" }
   foreach ($n in $p.Keys) {
     $f = Join-Path $Folder $n
     if ([IO.File]::Exists($f) -and [IO.File]::ReadAllText($f) -ceq $p[$n]) { continue }

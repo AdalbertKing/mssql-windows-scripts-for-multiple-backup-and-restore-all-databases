@@ -54,14 +54,27 @@ Szczegóły: `STAN.json` w folderze kopii, dziennik w `C:\ProgramData\mssql-kopi
 | wszystkie bazy albo wybrane | `ODTWORZ-WSZYSTKO.bat` w folderze kopii instancji i w głównym folderze archiwum |
 | jedna baza | `ODTWORZ.bat` w `<baza>\<data>` |
 
+**Po ataku ransomware** nie uruchamiaj niczego z folderu kopii, który był podłączony w czasie ataku: wirus mógł podmienić także te pliki.
+Na czystym komputerze pobierz ten pakiet ze strony projektu na GitHubie, rozpakuj na serwerze i przeciągnij folder kopii na
+`ODTWORZ-Z-FOLDERU.bat` z pakietu. Z folderu kopii czytane są wtedy tylko opisy i pliki `.bak`. Klikać pliki wprost z folderu kopii
+można, gdy dysk z nimi był odłączony przed atakiem. Warto trzymać pakiet na odłączonym nośniku.
+
 Kliknij dwa razy na serwerze SQL i zatwierdź okno Windows. Program pokaże, gdzie mają leżeć kopie i bazy, których folderów brakuje
 i z kiedy są kopie. Potem pyta, co zrobić: przywrócić brakujące bazy, zrobić próbę obok (`_PROBA`) albo nadpisać. Nadpisanie wymaga
 wpisania potwierdzenia. Błąd jednej bazy nie zatrzymuje pozostałych.
 
+Nadpisanie: program odtwarza bazę obok pod nazwą tymczasową, sprawdza ją (`CHECKDB`) i dopiero wtedy usuwa dawną i zmienia nazwę
+nowej. Gdy kopia jest zła, dawna baza zostaje bez zmian. Potrzeba miejsca na drugą bazę.
+
+Kod wyjścia: 0 wszystko przywrócone, 1 przywrócone, ale coś w starszym stanie, bo nowsza kopia jest uszkodzona, 2 czegoś nie
+przywrócono (także bazy bez dobrej kopii), 3 nic nie zrobiono. Podsumowanie wymienia każdą taką bazę.
+
 - Działa bez zainstalowanego pakietu i z przeniesionego folderu, także na nowym serwerze. Potrzebny jest lokalny dysk i SQL Server
   w tej samej lub nowszej wersji.
 - Obok leży `CZYTAJ-TO.txt`: kroki, foldery kopii i baz, lista baz z datami.
-- Gdy dawnego folderu baz nie ma albo leży tam obcy plik, baza trafia do domyślnego folderu danych SQL. Obcego pliku program nie nadpisze.
+- Gdy dawnego folderu baz nie ma, baza trafia do domyślnego folderu danych SQL. Pliku, który już leży na miejscu, program nigdy
+  nie zastępuje: baza dostaje wtedy pliki o nowych nazwach.
+- Gdy serwer nie odróżnia nazw dwóch baz (np. `Firma` i `firma`), program żadnej z nich nie rusza.
 - Logowanie: konto Windows, a gdy nie jest administratorem SQL, hasło `sa`. Hasło nie jest zapisywane.
 - Gdy usługa SQL nie może odczytać kopii, program nadaje jej prawo odczytu tego folderu.
 - Z archiwum bierze najnowszy wpis każdej bazy. Starszy: `restore.sql` w folderze wpisu.
