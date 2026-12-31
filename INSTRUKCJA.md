@@ -234,7 +234,6 @@ Niesprawdzone: udział sieciowy jako miejsce archiwum, wersje SQL inne niż 2019
 
 ## Testy
 
-`testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1`, `test-dysk.ps1`, `test-audyt.ps1`, `test-rev002.ps1` działają tylko na niej
+`testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1`, `test-dysk.ps1`, `test-audyt.ps1` działają tylko na niej
 i **usuwają z niej wszystkie bazy użytkownika**; odmawiają, gdy są tam bazy spoza testów. `test-system.ps1` (administrator) sprawdza zadanie na koncie SYSTEM i kasuje bazy na tych samych zasadach.
-`test-gotowce.ps1` sprawdza przywracanie jednym kliknięciem; zakłada własne bazy i cudzych nie rusza.
-`test-uprawnienia.ps1`, `test-znacznik.ps1` i `test-rev002.ps1` zakładają i usuwają tylko własne bazy.
+`test-uprawnienia.ps1`, `test-znacznik.ps1`, `test-rev002.ps1` i `test-gotowce.ps1` (przywracanie jednym kliknięciem) zakładają i usuwają tylko własne bazy.
