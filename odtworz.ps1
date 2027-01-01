@@ -3,7 +3,7 @@
 # Bieg kopii zapisuje ten plik obok kopii razem z funkcjami wspólnymi, więc działa też na serwerze bez zainstalowanego pakietu.
 # Kopii szuka w swoim folderze, nie pod dawną ścieżką. Uruchomiony z pakietu (ODTWORZ-Z-FOLDERU.bat) pyta o folder i nie uruchamia
 # z niego niczego: czyta tylko opisy i pliki .bak.
-# Kod: 0 wszystko przywrócone, 1 przywrócone, ale coś w starszym stanie, 2 czegoś nie przywrócono, 3 nic nie zrobiono.
+# Kod: 0 wszystko przywrócone, 1 przywrócone, ale coś w starszym stanie albo nie wiadomo, czy to wszystko, 2 czegoś nie przywrócono, 3 nic nie zrobiono.
 param(
   [string]$Folder,
   # Parametry niżej są dla testów i skryptów; po kliknięciu program o wszystko pyta
@@ -19,6 +19,7 @@ function Pytaj([string]$t, [string]$Gotowa) { if ($BezPytan) { $o = $Gotowa } el
 
 # Czego nie da się przywrócić, bo nie ma dobrej kopii: nazwa bazy albo folder. Trafia do podsumowania, nie tylko na ekran.
 $script:Problemy = New-Object Collections.Generic.List[string]
+$script:BezSpisu = ''
 
 # Czy obok wybranej kopii jest nowsza, której nie da się użyć. Foldery mają w nazwie datę, więc działa też, gdy zniknął opis.
 function Test-Nowsze([string]$Folder, [string[]]$Znane) {
@@ -40,12 +41,20 @@ function Get-Zrodla([string]$F) {
   }
   if ([IO.File]::Exists("$F\mssql-kopie-archiwum.json")) {
     $wszystkie = @(Get-WpisyArchiwum $F)
+    # Spis mówi, czego się spodziewać. Służy tylko do porównania nazw: żadna ścieżka z niego nie jest otwierana.
+    $spis = @(); $p = Join-Path $F 'spis.csv'
+    try { $spis = @(ConvertFrom-Csv ([IO.File]::ReadAllText($p)) -Delimiter ';'); if (-not $spis.Count -or @($spis | Where-Object { -not $_.baza -or -not $_.folder }).Count) { throw 'zła treść' } }
+    catch { $spis = @(); $script:BezSpisu = "nie mogę sprawdzić, czy to wszystkie bazy: spis.csv jest nieczytelny albo go nie ma" }
+    foreach ($b in @($spis | Group-Object baza -CaseSensitive | ForEach-Object { $_.Name })) {
+      if (-not @($wszystkie | Where-Object Baza -ceq $b).Count) { $script:Problemy.Add("${b}: jest w spisie archiwum, ale nie ma jej kopii") }
+    }
     foreach ($d in [IO.Directory]::GetDirectories($F)) {
       $wsz = @($wszystkie | Where-Object { [IO.Path]::GetDirectoryName($_.Folder) -eq $d })
       if (-not $wsz.Count) { if ([IO.Directory]::GetDirectories($d).Count) { $script:Problemy.Add("${d}: brak czytelnego wpisu archiwum") }; continue }
       foreach ($g in @($wsz | Group-Object Baza -CaseSensitive)) {
-        $w = @($g.Group | Sort-Object Dane)[-1]
-        [pscustomobject]@{ Baza = $w.Baza; Dane = $w.Dane; Rodzaj = 'archiwum'; WersjaSql = $w.WersjaSql; Kopie = @($w.Kopie); Folder = $w.Folder; Wpis = $w; Starsza = (Test-Nowsze $w.Folder @($wsz | ForEach-Object { $_.Folder })) }
+        $w = @($g.Group | Sort-Object Dane)[-1]; $m = [IO.Path]::GetFileName($w.Folder)
+        $spisane = @($spis | Where-Object { $_.baza -ceq $w.Baza -and [string]::CompareOrdinal(($_.folder -split '\\')[-1], $m) -gt 0 })
+        [pscustomobject]@{ Baza = $w.Baza; Dane = $w.Dane; Rodzaj = 'archiwum'; WersjaSql = $w.WersjaSql; Kopie = @($w.Kopie); Folder = $w.Folder; Wpis = $w; Starsza = ((Test-Nowsze $w.Folder @($wsz | ForEach-Object { $_.Folder })) -or $spisane.Count -gt 0) }
       }
     }
     return
@@ -176,8 +185,14 @@ IF @@ERROR <> 0 AND @stan = 0 AND @dostep <> 1 AND DB_ID(@n) = @id EXEC(N'ALTER 
 "@
   $b = ''
   try { [void](Invoke-Sql $Pol $sql @{ n = $Stara.Nazwa; id = $Stara.Id; kiedy = [Data.SqlTypes.SqlDateTime]$Stara.Utworzona; tylkoChora = [int]$TylkoChora }) } catch { $b = Get-BladSql $_ }
-  if ($Pol.State -ne 'Open') { $Pol.Open() }
-  if ($b -or (Get-NaSerwerze $Pol $Stara.Nazwa)) { Remove-Nowa $Pol $Nowa $Mapa; return "nie podmieniono, dawna baza została: $b" }
+  # Błąd nie dowodzi, że serwer nie usunął dawnej bazy. Nową wolno skasować tylko wtedy, gdy na tym samym połączeniu widać, że dawna jest.
+  $ciagle = $Pol.State -eq 'Open'; $teraz = $null; $wiem = $false
+  try { if (-not $ciagle) { $Pol.Open() }; $teraz = Get-NaSerwerze $Pol $Stara.Nazwa; $wiem = $true } catch { $b += " | $(Get-BladSql $_)" }
+  if ($b -or $teraz) {
+    if ($ciagle -and $teraz -and $teraz.Id -eq $Stara.Id -and $teraz.Utworzona -eq $Stara.Utworzona) { Remove-Nowa $Pol $Nowa $Mapa; return "nie podmieniono, dawna baza została: $b" }
+    $co = if (-not $wiem) { 'Nie wiem, czy dawna baza jeszcze jest' } elseif ($teraz) { "Pod nazwą '$($Stara.Nazwa)' jest teraz baza na serwerze" } else { "Dawnej bazy '$($Stara.Nazwa)' już nie ma" }
+    return "podmiana przerwana. $co. Przywrócone i sprawdzone dane są w bazie '$Nowa'. Gdy dawnej nie ma, zmień nazwę: ALTER DATABASE $(Format-Nazwa $Nowa) MODIFY NAME = $q. Błąd: $b"
+  }
   try { [void](Invoke-Sql $Pol "ALTER DATABASE $(Format-Nazwa $Nowa) MODIFY NAME = $q") }
   catch { return "dane są przywrócone i sprawdzone, ale baza nazywa się '$Nowa'. Zmień jej nazwę na '$($Stara.Nazwa)': $(Get-BladSql $_)" }
   if ($Stara.Wlasciciel) { try { [void](Invoke-Sql $Pol "ALTER AUTHORIZATION ON DATABASE::$q TO $(Format-Nazwa $Stara.Wlasciciel)") } catch { Pisz "  Nie ustawiłem dawnego właściciela bazy ($($Stara.Wlasciciel)): $(Get-BladSql $_)" Yellow } }
@@ -226,11 +241,13 @@ function Restore-Zrodlo($Pol, $Z, [string]$Co, [string]$Domyslny, [string]$Uslug
 }
 
 function Start-Odtwarzanie {
+  try { $Host.UI.RawUI.WindowTitle = 'PRZYWRACANIE BAZ SQL' } catch { }
   Pisz ''; Pisz 'PRZYWRACANIE BAZ SQL' Cyan; Pisz "Folder kopii: $Folder"; Pisz ''
   if ($Folder.StartsWith('\\')) { throw 'Folder leży na udziale sieciowym. Skopiuj go cały na dysk lokalny serwera SQL, np. C:\kopie-sql, i kliknij plik tam.' }
   $z = @(Get-Zrodla $Folder | Sort-Object Baza)
   foreach ($x in @($script:Nieczytelne) + @($script:ZleWpisy)) { Pisz "UWAGA: nieczytelny opis kopii: $x" Yellow }
   foreach ($x in $script:Problemy) { Pisz "BRAK KOPII: $x" Red }
+  if ($script:BezSpisu) { Pisz "UWAGA: $($script:BezSpisu)" Yellow }
   if (-not $z.Count) { throw 'W tym folderze nie ma dobrych kopii. Plik ODTWORZ.bat musi leżeć obok pelna.bak i komplet.json, a ODTWORZ-WSZYSTKO.bat w folderze, w którym są podfoldery baz.' }
 
   # --- serwer SQL
@@ -268,7 +285,7 @@ function Start-Odtwarzanie {
       $i++; $d = Get-Lokalnie $x.Dane
       $n = Get-NaSerwerze $pol $x.Baza; $x | Add-Member NaSerwerze $n
       $x | Add-Member Stan $(if (-not $n) { 'BRAK' } elseif ($n.Stan -eq 'ONLINE') { 'DZIAŁA' } else { "NIE DZIAŁA ($($n.Stan))" })
-      $u = if ($x.Starsza) { '  NOWSZA KOPIA JEST USZKODZONA, TO STARSZY STAN' } elseif (($najn - $d).TotalDays -gt 2) { '  STARSZA KOPIA' } else { '' }
+      $u = if ($x.Starsza) { '  NOWSZA KOPIA JEST USZKODZONA ALBO ZNIKŁA, TO STARSZY STAN' } elseif (($najn - $d).TotalDays -gt 2) { '  STARSZA KOPIA' } else { '' }
       if ([int]("$($x.WersjaSql)".Split('.')[0]) -gt $wer) { $u += "  KOPIA Z NOWSZEGO SQL ($($x.WersjaSql))" }
       Pisz ('  {0,3}. {1:yyyy-MM-dd HH:mm}  {2,-18} na serwerze: {3,-10} {4}{5}' -f $i, $d, $x.Rodzaj, $x.Stan, $x.Baza, $u) $(if ($u) { 'Yellow' } else { 'Gray' })
     }
@@ -315,7 +332,8 @@ function Start-Odtwarzanie {
     Pisz ''; Pisz 'PODSUMOWANIE' Cyan
     Pisz "  Przywrócone: $($dobre.Count) z $($cele.Count)" $(if ($zle.Count) { 'Yellow' } else { 'Green' })
     foreach ($x in $zle) { Pisz "  NIE: $x" Red }
-    foreach ($x in $stare) { Pisz "  STARSZY STAN, bo nowsza kopia jest uszkodzona: $x" Yellow }
+    foreach ($x in $stare) { Pisz "  STARSZY STAN, bo nowsza kopia jest uszkodzona albo znikła: $x" Yellow }
+    if ($wszystkie -and $script:BezSpisu) { Pisz "  UWAGA: $($script:BezSpisu)" Yellow }
     if (-not $wszystkie -and $script:Problemy.Count) { Pisz "  Poza wyborem, bez dobrej kopii: $($script:Problemy -join '; ')" Yellow }
     # Baza z innego serwera: użytkownik jest w bazie, ale login SQL, którym się loguje, był w master
     $sieroty = @()
@@ -324,7 +342,7 @@ function Start-Odtwarzanie {
     }
     if ($sieroty.Count) { Pisz "  Na serwerze brakuje loginów SQL: $(($sieroty | Sort-Object -Unique) -join ', '). Programy, które ich używają, się nie połączą, dopóki administrator ich nie założy." Yellow }
     if ($co -eq '2') { Pisz '  Obejrzyj bazy _PROBA, a potem je usuń. Nocna kopia ich nie obejmuje.' }
-    if ($zle.Count) { 2 } elseif ($stare.Count) { 1 } else { 0 }
+    if ($zle.Count) { 2 } elseif ($stare.Count -or ($wszystkie -and $script:BezSpisu)) { 1 } else { 0 }
   } finally { $pol.Dispose() }
 }
 
@@ -339,7 +357,7 @@ try {
   if (-not $admin -and -not $BezPytan) {
     # Po podniesieniu uprawnień dysk podłączony z sieci byłby niewidoczny
     foreach ($x in $PSCommandPath, $Folder) { if (-not $x.StartsWith('\\') -and ([IO.DriveInfo][IO.Path]::GetPathRoot($x)).DriveType -eq 'Network') { throw 'Folder leży na dysku sieciowym. Skopiuj go cały na dysk lokalny serwera SQL, np. C:\kopie-sql.' } }
-    Write-Host 'Zatwierdź okno Windows. Przywracanie otworzy się w nowym oknie; tego nie zamykaj.'
+    Write-Host 'Zatwierdź okno Windows. Przywracanie otworzy się w nowym oknie o tytule PRZYWRACANIE BAZ SQL; gdy go nie widać, Alt+Tab. Tego okna nie zamykaj.'
     try { $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"& ([Management.Automation.WildcardPattern]::Escape($(Format-TekstPs $PSCommandPath))) -Folder $(Format-TekstPs $Folder); exit `$LASTEXITCODE`"" }
     catch { throw 'Potrzebne są prawa administratora. Kliknij plik ponownie i zatwierdź okno Windows.' }
     exit $p.ExitCode   # wynik przywracania, nie samego otwarcia okna

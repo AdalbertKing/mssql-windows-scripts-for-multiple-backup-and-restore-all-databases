@@ -64,6 +64,20 @@ try {
     Sprawdz 'F2: baza, która zaczęła działać, nie jest podmieniana, a tymczasowa znika' ($x -match 'zaczela dzialac' -and (Odcisk $A) -eq $przed -and -not (Jest $n)) $x
     $st = Get-NaSerwerze $osobne $A; $st.Utworzona = $st.Utworzona.AddMinutes(-5); $x = Switch-Baza $osobne $st "${A}_NOWA_brak" $mapa $false
     Sprawdz 'F2: inna baza pod tą samą nazwą niż przy wyborze: bez zmian' ($x -match 'zmienila sie' -and (Odcisk $A) -eq $przed) $x
+    # Błąd u klienta po wykonanym DROP. Podstawiona funkcja najpierw wykonuje polecenie, potem zgłasza wyjątek
+    $prawdziwe = ${function:Invoke-Sql}; $script:Przed = $false
+    function Invoke-Sql($Polaczenie, [string]$Sql, [hashtable]$Parametry = @{}) {
+      if ($Sql -match 'DROP DATABASE' -and $script:Przed) { throw 'udawany blad przed wykonaniem' }
+      & $prawdziwe $Polaczenie $Sql $Parametry
+      if ($Sql -match '@tylkoChora') { throw 'udawana utrata odpowiedzi' }
+    }
+    $D1 = "$tag dawna"; $n = "${D1}_NOWA_test"; Zaloz $D1 'dawna'; Zaloz $n 'nowa2'; $wd = Odcisk $D1; $wn = Odcisk $n
+    $mapa = @{ '1' = [pscustomobject]@{ Sciezka = "$dane\nowa2.mdf" }; '2' = [pscustomobject]@{ Sciezka = "$dane\nowa2.ldf" } }
+    $st = Get-NaSerwerze $osobne $D1; $script:Przed = $true; $x = Switch-Baza $osobne $st 'nie ma takiej' $mapa $false; $script:Przed = $false
+    Sprawdz 'F3a: błąd przed usunięciem: dawna baza bez zmian' ($x -match 'dawna baza została' -and (Odcisk $D1) -eq $wd) $x
+    $x = Switch-Baza $osobne $st $n $mapa $false
+    Sprawdz 'F3a: dawna usunięta, a klient dostał błąd: sprawdzona nowa baza zostaje i jest w komunikacie' (-not (Jest $D1) -and (Jest $n) -and (Odcisk $n) -eq $wn -and $x -match 'już nie ma' -and $x.Contains($n)) $x
+    Set-Item function:Invoke-Sql $prawdziwe; Usun $n
     $osobne.Dispose()
   } else { Sprawdz 'F2: baza, która zaczęła działać, nie jest podmieniana' $false 'stary kod nie ma ponownego sprawdzenia' }
 

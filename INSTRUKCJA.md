@@ -64,9 +64,11 @@ i z kiedy są kopie. Potem pyta, co zrobić: przywrócić brakujące bazy, zrobi
 wpisania potwierdzenia. Błąd jednej bazy nie zatrzymuje pozostałych.
 
 Nadpisanie: program odtwarza bazę obok pod nazwą tymczasową, sprawdza ją (`CHECKDB`) i dopiero wtedy usuwa dawną i zmienia nazwę
-nowej. Gdy kopia jest zła, dawna baza zostaje bez zmian. Potrzeba miejsca na drugą bazę.
+nowej. Gdy kopia jest zła, dawna baza zostaje bez zmian.
+Gdy podmiana się przerwie, dane są w bazie `<nazwa>_NOWA_<znaki>`, a komunikat podaje polecenie zmiany nazwy. Potrzeba miejsca na drugą bazę.
 
-Kod wyjścia: 0 wszystko przywrócone, 1 przywrócone, ale coś w starszym stanie, bo nowsza kopia jest uszkodzona, 2 czegoś nie
+Kod wyjścia: 0 wszystko przywrócone, 1 przywrócone, ale coś w starszym stanie (nowsza kopia jest
+uszkodzona albo znikła) lub archiwum nie ma czytelnego `spis.csv`, 2 czegoś nie
 przywrócono (także bazy bez dobrej kopii), 3 nic nie zrobiono. Podsumowanie wymienia każdą taką bazę.
 
 - Działa bez zainstalowanego pakietu i z przeniesionego folderu, także na nowym serwerze. Potrzebny jest lokalny dysk i SQL Server

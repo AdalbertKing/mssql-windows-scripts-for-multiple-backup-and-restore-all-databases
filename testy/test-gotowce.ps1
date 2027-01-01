@@ -96,6 +96,14 @@ try {
   $k = Klik $ar '4' '' 'NADPISZ 1'
   Sprawdz "archiwum: uszkodzony wpis, działająca baza bez zmian, kod $k" ($k -eq 2 -and (Odcisk $C) -eq $nowsze) $script:Wyjscie
   [IO.File]::WriteAllBytes($zip, $d)
+  # Z archiwum znika cały folder bazy; zostaje po niej tylko wiersz w spisie
+  $x = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\archiwum.ps1" -Konfiguracja $konf -Dodaj $B 2>&1 | Out-String
+  $wb = Odcisk $B; $fc = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($zip)); [IO.Directory]::Move($fc, "$T\zniklo_$tag"); Usun $B; Usun $C
+  $k = Klik $ar '1'
+  Sprawdz "archiwum: baza znikła, a jest w spisie: na liście NIE, druga wraca, kod $k" ($k -eq 2 -and (Odcisk $B) -eq $wb -and $script:Wyjscie.Contains("NIE: $C")) "$x $($script:Wyjscie)"
+  [IO.File]::Move("$ar\spis.csv", "$ar\spis.schowany"); Usun $B; $k = Klik $ar '1'
+  Sprawdz "archiwum bez spisu: baza wraca, program mówi, że nie zna całości, kod $k" ($k -eq 1 -and (Odcisk $B) -eq $wb -and $script:Wyjscie -match 'czy to wszystkie bazy') $script:Wyjscie
+  [IO.File]::Move("$ar\spis.schowany", "$ar\spis.csv"); [IO.Directory]::Move("$T\zniklo_$tag", $fc)
   Sprawdz 'po archiwum nie zostają rozpakowane pliki' (-not [IO.Directory]::GetDirectories($dom, 'odtworz_*').Count)
 
   # Retencja zna nowe pliki: po nowej pełnej stary komplet znika w całości
