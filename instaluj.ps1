@@ -82,7 +82,7 @@ Set-Prawa $ustF @() 'Zabezpiecz'
 $plik = Join-Path $ustF "$Konfiguracja.psd1"
 if (-not (Test-Path -LiteralPath $plik)) { throw "Najpierw utwórz $plik (wzór: przyklad.psd1), potem uruchom ponownie." }
 [void][IO.Directory]::CreateDirectory($cel)
-foreach ($f in 'wspolne.ps1','backupall.ps1','backupall.bat','gensql.ps1','archiwum.ps1','wspolne-archiwum.ps1','uprawnienia.sql','uruchom-kopie.ps1','uruchom-kopie.bat','sprawdz-prawa.ps1','INSTRUKCJA.md') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $cel -Force }
+foreach ($f in 'wspolne.ps1','backupall.ps1','backupall.bat','gensql.ps1','archiwum.ps1','wspolne-archiwum.ps1','uprawnienia.sql','uruchom-kopie.ps1','uruchom-kopie.bat','sprawdz-prawa.ps1','odtworz.ps1','ODTWORZ-Z-FOLDERU.bat','INSTRUKCJA.md') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $cel -Force }
 
 . (Join-Path $cel 'wspolne.ps1')
 $ust = Read-Konfiguracja $Konfiguracja

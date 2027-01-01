@@ -91,6 +91,8 @@ function Select-Opis($o, [int]$Nr) { [pscustomobject]@{ Nr = $Nr; Plik = $o.Plik
 
 function Write-SkryptyBazy($Ust, $Komplet) {
   if ($Komplet.Baza -in 'master','msdb') { return }   # odtwarza się je inaczej, zwykły skrypt byłby szkodliwy
+  # Brak pliku pomocniczego nie może unieważnić dobrej kopii
+  try { Write-GotowceKompletu $Komplet } catch { Add-Ostrzezenie "$($Komplet.Baza): nie zapisano ODTWORZ.bat: $($_.Exception.Message)" }
   $n = "Odtworzenie bazy $(Format-Komentarz $Komplet.Baza) z instancji $($Komplet.Instancja), SQL $($Komplet.WersjaSql)."
   Write-Sql (Join-Path $Komplet.Folder 'restore.sql') (Get-SkryptRestore @(Get-Pozycja $Komplet $Komplet.Baza) $n '')
   if ($Ust.FolderProby) {
@@ -276,13 +278,16 @@ try {
   }
 
   # Komplety baz, których nie ma już na serwerze, oraz skrypty zbiorcze
-  $poz = @(); $bez = @(); $brak = @()
+  $poz = @(); $bez = @(); $brak = @(); $spis = @()
   foreach ($d in [IO.Directory]::GetDirectories($folder)) {
     $kd = @(Get-Komplety $d)
     foreach ($x in @($kd | Where-Object Stan -ne 'gotowy')) {
       foreach ($p in @(Get-NieznaneKopie $x)) { Add-Ostrzezenie "$($x.Baza): kopia, której nie ma w opisie kompletu, nie jest kasowana. Sprawdź ją i usuń albo przenieś cały folder: $p" }
     }
-    foreach ($g in @($kd | Where-Object Dobry | Group-Object Baza -CaseSensitive)) {
+    foreach ($g in @($kd | Where-Object { $_.Dobry -and $_.Baza -notin 'master','msdb' } | Group-Object Baza -CaseSensitive)) {
+      $spis += @($g.Group | Sort-Object { Get-Kolejnosc $_ })[-1]
+      # Komplety sprzed wersji 4.1 też dostają pliki do przywracania
+      foreach ($x in $g.Group) { if (-not [IO.File]::Exists((Join-Path $x.Folder 'ODTWORZ.bat'))) { try { Write-GotowceKompletu $x } catch { Add-Ostrzezenie "$($x.Baza): nie zapisano ODTWORZ.bat: $($_.Exception.Message)" } } }
       if (-not $mapa.ContainsKey($g.Name)) { $brak += Get-Pozycja @($g.Group | Sort-Object { Get-Kolejnosc $_ })[-1] $g.Name; foreach ($r in @($g.Group | Group-Object Rodowod)) { Add-DoArchiwum $ust $r.Group 'nie ma jej już na serwerze' } }
     }
   }
@@ -300,6 +305,9 @@ try {
     Write-Sql $sb (Get-SkryptRestore $brak "Odtworzenie baz, ktorych nie ma na serwerze $($ust.Instancja), a sa ich kopie.`nBaza usunieta celowo tez tu jest: skasuj jej blok." '')
   } elseif ([IO.File]::Exists($sb)) { [IO.File]::Delete($sb) }
   Write-Sql (Join-Path $folder 'restoreall.sql') (Get-SkryptRestore $poz $n '')
+  if ($spis.Count) {
+    try { Write-Gotowce $folder 'ODTWORZ-WSZYSTKO.bat' $ust.Instancja $s.w @($spis | ForEach-Object { Get-DoSpisu $_ }) } catch { Add-Ostrzezenie "Nie zapisano ODTWORZ-WSZYSTKO.bat: $($_.Exception.Message)" }
+  }
 
   foreach ($x in $script:Nieczytelne) { Add-Ostrzezenie "Nieczytelny komplet.json, komplet pominięty, sprawdź ręcznie: $x" }
   if ($script:PlikDziennika) { foreach ($x in [IO.Directory]::GetFiles($ust.Dziennik, "${inst}_*.log")) {

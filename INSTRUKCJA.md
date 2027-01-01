@@ -1,4 +1,4 @@
-# Instrukcja, wersja 4.0
+# Instrukcja, wersja 4.1
 
 Cykliczne kopie wszystkich baz jednej instancji MS SQL: pełne i różnicowe, ze skryptami odtworzenia po każdym biegu.
 
@@ -46,6 +46,43 @@ Szczegóły: `STAN.json` w folderze kopii, dziennik w `C:\ProgramData\mssql-kopi
 (Aplikacja, źródło `mssql-kopie`, identyfikator 100 + kod).
 
 ## Odtwarzanie
+
+### Najprościej: kliknięcie
+
+| co | plik |
+|---|---|
+| wszystkie bazy albo wybrane | `ODTWORZ-WSZYSTKO.bat` w folderze kopii instancji i w głównym folderze archiwum |
+| jedna baza | `ODTWORZ.bat` w `<baza>\<data>` |
+
+**Po ataku ransomware** nie uruchamiaj niczego z folderu kopii, który był podłączony w czasie ataku: wirus mógł podmienić także te pliki.
+Na czystym komputerze pobierz ten pakiet ze strony projektu na GitHubie, rozpakuj na serwerze i przeciągnij folder kopii na
+`ODTWORZ-Z-FOLDERU.bat` z pakietu. Z folderu kopii czytane są wtedy tylko opisy i pliki `.bak`. Klikać pliki wprost z folderu kopii
+można, gdy dysk z nimi był odłączony przed atakiem. Warto trzymać pakiet na odłączonym nośniku.
+
+Kliknij dwa razy na serwerze SQL i zatwierdź okno Windows. Program pokaże, gdzie mają leżeć kopie i bazy, których folderów brakuje
+i z kiedy są kopie. Potem pyta, co zrobić: przywrócić brakujące bazy, zrobić próbę obok (`_PROBA`) albo nadpisać. Nadpisanie wymaga
+wpisania potwierdzenia. Błąd jednej bazy nie zatrzymuje pozostałych.
+
+Nadpisanie: program odtwarza bazę obok pod nazwą tymczasową, sprawdza ją (`CHECKDB`) i dopiero wtedy usuwa dawną i zmienia nazwę
+nowej. Gdy kopia jest zła, dawna baza zostaje bez zmian.
+Gdy podmiana się przerwie, dane są w bazie `<nazwa>_NOWA_<znaki>`, a komunikat podaje polecenie zmiany nazwy. Potrzeba miejsca na drugą bazę.
+
+Kod wyjścia: 0 wszystko przywrócone, 1 przywrócone, ale coś w starszym stanie (nowsza kopia jest
+uszkodzona albo znikła) lub archiwum nie ma czytelnego `spis.csv`, 2 czegoś nie
+przywrócono (także bazy bez dobrej kopii), 3 nic nie zrobiono. Podsumowanie wymienia każdą taką bazę.
+
+- Działa bez zainstalowanego pakietu i z przeniesionego folderu, także na nowym serwerze. Potrzebny jest lokalny dysk i SQL Server
+  w tej samej lub nowszej wersji.
+- Obok leży `CZYTAJ-TO.txt`: kroki, foldery kopii i baz, lista baz z datami.
+- Gdy dawnego folderu baz nie ma, baza trafia do domyślnego folderu danych SQL. Pliku, który już leży na miejscu, program nigdy
+  nie zastępuje: baza dostaje wtedy pliki o nowych nazwach.
+- Gdy serwer nie odróżnia nazw dwóch baz (np. `Firma` i `firma`), program żadnej z nich nie rusza.
+- Logowanie: konto Windows, a gdy nie jest administratorem SQL, hasło `sa`. Hasło nie jest zapisywane.
+- Gdy usługa SQL nie może odczytać kopii, program nadaje jej prawo odczytu tego folderu.
+- Z archiwum bierze najnowszy wpis każdej bazy. Starszy: `restore.sql` w folderze wpisu.
+- Kopie na dysku tego samego serwera nie chronią przed zaszyfrowaniem serwera. Potrzebne jest archiwum na odłączanym dysku.
+
+### Skrypty SQL
 
 Skrypty uruchamia administrator SQL w SSMS albo przez sqlcmd. Każdy skrypt jest jednym wsadem: uruchamiaj całość.
 
@@ -214,4 +251,4 @@ Niesprawdzone: udział sieciowy jako miejsce archiwum, wersje SQL inne niż 2019
 
 `testy\postaw-instancje.ps1` stawia instancję `KOPIETEST`; `test-glowny.ps1`, `test-bledy.ps1`, `test-archiwum.ps1`, `test-prawa.ps1`, `test-dysk.ps1`, `test-audyt.ps1` działają tylko na niej
 i **usuwają z niej wszystkie bazy użytkownika**; odmawiają, gdy są tam bazy spoza testów. `test-system.ps1` (administrator) sprawdza zadanie na koncie SYSTEM i kasuje bazy na tych samych zasadach.
-`test-uprawnienia.ps1`, `test-znacznik.ps1` i `test-rev002.ps1` zakładają i usuwają tylko własne bazy.
+`test-uprawnienia.ps1`, `test-znacznik.ps1`, `test-rev002.ps1` i `test-gotowce.ps1` (przywracanie jednym kliknięciem) zakładają i usuwają tylko własne bazy.

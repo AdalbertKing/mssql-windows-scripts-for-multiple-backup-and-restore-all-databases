@@ -139,6 +139,24 @@ try {
   Sprawdz 'odtworzenie kopii zrobionej przez SYSTEM' ((Uruchom-Sql "$((Komplety $f 'po nadaniu')[-1].Folder)\restore-proba.sql") -eq 0 -and (Odcisk 'po nadaniu_PROBA') -eq $wzor) $script:Wyjscie
   [void](Sql 'DROP DATABASE [po nadaniu_PROBA]')   # zostawiona próba daje ostrzeżenie i kod 1 (sprawdza to test-glowny)
 
+  # Kliknięcie: prawdziwe pliki .bat, odpowiedzi jak z klawiatury. Folder przeniesiony, bez prawa odczytu dla usługi SQL
+  function Klik([string]$bat, [string]$odp) {
+    $s = New-Object Diagnostics.ProcessStartInfo $bat; $s.UseShellExecute = $false; $s.RedirectStandardInput = $true; $s.RedirectStandardOutput = $true
+    $s.StandardOutputEncoding = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
+    $p = [Diagnostics.Process]::Start($s); $p.StandardInput.Write($odp); $p.StandardInput.Close(); $script:Wyjscie = $p.StandardOutput.ReadToEnd(); $p.WaitForExit(); $p.ExitCode
+  }
+  $nowy = "$T\nowy_$tag"; [void][IO.Directory]::CreateDirectory($nowy); & icacls.exe $nowy /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+  Copy-Item "$f\KOPIETEST\*" $nowy -Recurse
+  $wzor = Odcisk 'po nadaniu'; $w2 = Odcisk 'przed nadaniem'; [void](Sql 'DROP DATABASE [po nadaniu]')
+  $k = Klik "$nowy\ODTWORZ-WSZYSTKO.bat" "`r`n1`r`n`r`n"
+  Sprawdz "kliknięcie ODTWORZ-WSZYSTKO.bat, wybór 1: kod $k, brakująca baza wróciła, druga bez zmian" ($k -eq 0 -and (Odcisk 'po nadaniu') -eq $wzor -and (Odcisk 'przed nadaniem') -eq $w2 -and $script:Wyjscie -match 'jej prawo odczytu') $script:Wyjscie
+  $k = Klik "$nowy\$((Komplety $f 'po nadaniu')[-1].Folder.Substring("$f\KOPIETEST\".Length))\ODTWORZ.bat" "2`r`n`r`n"
+  Sprawdz "kliknięcie ODTWORZ.bat, wybór 2: kod $k, próba obok" ($k -eq 0 -and (Odcisk 'po nadaniu_PROBA') -eq $wzor) $script:Wyjscie
+  [void](Sql 'DROP DATABASE [po nadaniu_PROBA]')
+  $k = Klik "$nowy\ODTWORZ-WSZYSTKO.bat" "`r`n0`r`n`r`n"
+  Sprawdz "kliknięcie i rezygnacja: .bat oddaje kod programu, kod $k" ($k -eq 3) $script:Wyjscie
+  [void](Uruchom-Sql "$cel\uprawnienia.sql")   # baza wróciła z kopii, więc prawo SYSTEM nadaje się jak po każdym odtworzeniu
+
   $ur = "`"$cel\uruchom-kopie.bat`" $nazwa"
   $k = Zwykly "call $ur"
   Sprawdz 'próba biegnie bez praw administratora' ($script:Wyjscie -match 'S-1-16-8192' -and $script:Wyjscie -notmatch 'S-1-16-12288') $script:Wyjscie

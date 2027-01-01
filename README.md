@@ -1,4 +1,4 @@
-# Backup and restore of all MSSQL databases (Windows), version 4.0
+# Backup and restore of all MSSQL databases (Windows), version 4.1
 
 Scheduled full and differential backups of every database on a local SQL Server instance, Express included.
 After each run you get ready-made SQL scripts that restore what was just backed up.
@@ -10,8 +10,11 @@ After each run you get ready-made SQL scripts that restore what was just backed 
 - Before a differential, the script checks that its base is our own full backup, not one made by another program.
 - Retention removes only whole, superseded sets, after the new full backup has been verified.
 - `restoreall.sql` for the whole instance, `restore.sql` per database, `restore-proba.sql` for a test restore under another name.
+- `ODTWORZ.bat` (one database) and `ODTWORZ-WSZYSTKO.bat` (all or selected): double-click, guided restore, works from a moved folder
+  on a new server without this package installed. `CZYTAJ-TO.txt` next to them lists the folders and steps.
+  After ransomware use `ODTWORZ-Z-FOLDERU.bat` from a clean copy of this package: it runs nothing from the backup folder.
 - Long-term archive for databases no longer in use, and a one-time import of raw mdf/ldf files.
-- Windows authentication only: no passwords in files. The task runs as SYSTEM and limits its SQL session to backup rights.
+- Backups use Windows authentication only: no passwords in files. The task runs as SYSTEM and limits its SQL session to backup rights.
 
 Requirements: Windows PowerShell 5.1, SQL Server on the same machine. Tested on SQL Server 2019 Express.
 
